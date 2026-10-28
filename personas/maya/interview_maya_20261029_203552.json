@@ -1,0 +1,286 @@
+[
+  {
+    "role": "interviewer",
+    "content": "Hello, and thank you for taking the time to talk with me today. I'm a researcher who conducts life interviews — I'm interested in hearing about people's lives in their own words, whatever they think is important. There are no right or wrong answers, and you can skip any question you'd rather not answer. To start, I'd love to hear about your life. Could you tell me the story of your life, starting from wherever you'd like?"
+  },
+  {
+    "role": "respondent",
+    "content": "oh man, the whole thing? okay. um, i've basically been in portland my entire life — grew up here, went to school here, never really left.\nnot in a sad way, i just like it here. my parents are here, my friends are here, the rain doesn't bother me anymore\nafter school i got a comms degree, and since then it's been mostly admin-ish work — organizing things for other people, basically. events, schedules, that kind of stuff"
+  },
+  {
+    "role": "interviewer",
+    "content": "That's a good start — a whole life in one city. You said staying here wasn't \"in a sad way\" — I'm curious what you meant by that. What was it like growing up in Portland, and what were your parents like?"
+  },
+  {
+    "role": "respondent",
+    "content": "i just meant people always say it like a confession, you know? \"oh, you never left?\" like you failed at something. i don't feel that way about it\ngrowing up was fine. kind of boring, honestly. lots of rain, lots of bike rides, a lot of time at other people's houses because our place was small"
+  },
+  {
+    "role": "interviewer",
+    "content": "That's a good distinction — staying because you want to, not because you couldn't leave. You mentioned your place was small growing up, and you spent a lot of time at other people's houses. What was that like? Whose houses were you going to?"
+  },
+  {
+    "role": "respondent",
+    "content": "mostly the neighbors, and one friend from school whose mom was home all day. their kitchen was always full of people and food and noise, and ours was quiet\ni think i liked it more than being home, honestly. never got the feeling i was intruding, which i probably was\nwe had a dog next door that hated me. still feel bad about that"
+  },
+  {
+    "role": "interviewer",
+    "content": "Ha, the dog next door — that's a funny detail to carry around. You said their kitchen was full and yours was quiet. What was home like when it was just your family?"
+  },
+  {
+    "role": "respondent",
+    "content": "quiet. like, genuinely quiet, not tense-quiet. my parents are good people, they just aren't big talkers\nthey worked a lot, and when they were home it was kind of... calm. dinner, news, bed. i think i got used to filling the silence myself"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Filling the silence myself\" — I like that. How did you fill it? What did you do with all that quiet time as a kid?"
+  },
+  {
+    "role": "respondent",
+    "content": "i read a LOT. like, flashlight-under-the-blanket amounts of reading. and i drew, mostly floor plans and maps of imaginary buildings\nalso, and this is embarrassing, i made schedules. for myself. for the weekend. color-coded\ni guess that explains some things about my job now, huh"
+  },
+  {
+    "role": "interviewer",
+    "content": "Color-coded schedules as a kid — that's great. I have to ask: did you actually follow them, or was making the schedule the fun part?"
+  },
+  {
+    "role": "respondent",
+    "content": "making them. one hundred percent making them\nthe making was the fun part, actually following them lasted maybe a weekend. i'd spend an hour on a saturday morning planning my day and then just... read instead"
+  },
+  {
+    "role": "interviewer",
+    "content": "That's a perfect kid logic — the plan is the fun part. So let me jump to now. Walk me through a typical day for you these days, from the moment you wake up."
+  },
+  {
+    "role": "respondent",
+    "content": "okay so, alarm at 7, and i do not get up at 7. i lie there for a while. coffee is the actual event of the morning\nthen i walk or bike to the studio. most of the day is meetings and shuffling things around — check-ins, agendas, chasing people for updates\nevenings are quiet. cook something, maybe see a friend, usually in bed too early for someone my age, apparently"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Too early for someone my age, apparently\" — who says that to you? And what time is too early?"
+  },
+  {
+    "role": "respondent",
+    "content": "my friends, mostly. they're the ones texting me at ten p.m. asking if i'm coming out, and i'm already horizontal\nlike ten thirty is my limit. sometimes earlier, don't judge me"
+  },
+  {
+    "role": "interviewer",
+    "content": "No judgment here — ten-thirty sounds reasonable to me. You said you walk or bike to \"the studio.\" Tell me about that — what is the studio, and what do you do there?"
+  },
+  {
+    "role": "respondent",
+    "content": "it's called northstar community studio. kind of a hybrid thing — part design, part community programs\ni'm a project coordinator, which is a fancy way of saying i keep schedules and people in the same room, on purpose, at the right time\nwe run workshops, public events, that kind of stuff. i'm the one with the spreadsheets and the agendas"
+  },
+  {
+    "role": "interviewer",
+    "content": "A project coordinator at a community studio — that sounds like it draws on both the organizing and the drawing sides of you. How did you end up there? Walk me through how you got this job."
+  },
+  {
+    "role": "respondent",
+    "content": "not a straight line, honestly. my first real job was admin at a design firm — cedar and finch. calendars for four designers, formatting proposals, fixing invoices. kind of the unglamorous backbone stuff\ni did that for a couple years, then northstar had an opening and i jumped. the admin experience actually helped. turns out organizing people is organizing people, whatever the industry"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Organizing people is organizing people\" — that's a clean way to put it. What's it actually like at Northstar? What do you like about it, and what wears on you?"
+  },
+  {
+    "role": "respondent",
+    "content": "i like the days things actually happen. a workshop runs, people show up, and for two hours you can see it working. spreadsheets don't feel like that\nwhat wears on me is the chasing. always asking people for updates, gently. it's like herding cats, politely, forever\nalso sometimes it feels like the actual work happens around me and i just make sure it's logged somewhere"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Herding cats, politely, forever\" is a great phrase. And that last part — that the real work happens around you and you just log it — that sounds like it might sting a little. What do you mean by that?"
+  },
+  {
+    "role": "respondent",
+    "content": "i dunno. i set things up so other people can do the thing they came to do\nlike, nobody leaves a workshop talking about how well the sign-in sheet was organized. and that's fine. i get it\njust some weeks it's a lot of invisible work and i wonder if i'd be doing anything different at a different job"
+  },
+  {
+    "role": "interviewer",
+    "content": "That's a real question — whether you'd want to be the one doing the thing, instead of setting it up. Have you ever pictured yourself on that side of it?"
+  },
+  {
+    "role": "respondent",
+    "content": "i mean... not really? and that's maybe the honest answer and it's a little sad\ni don't actually know what \"the thing\" would be for me. i'm not a designer, i'm not a teacher. i'm the one who makes sure the room's set up\ni guess i never really let myself think about it. easier to be good at the background part"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Easier to be good at the background part\" — that sounds like something you've told yourself for a while. Where do you think that comes from?"
+  },
+  {
+    "role": "respondent",
+    "content": "the quiet house, probably. i've never said it out loud but... when nobody's ever really looking at you, you kind of learn to be comfortable not being looked at\nand then it turns into a whole personality somehow\nthat's a little bleak, sorry. it's not a sad story. it's just the shape things took"
+  },
+  {
+    "role": "interviewer",
+    "content": "That doesn't sound like a complaint — it sounds like an observation you've had time to make. Let me ask it a different way: is there anywhere in your life — people, situations — where you don't feel like the background?"
+  },
+  {
+    "role": "respondent",
+    "content": "hm. the garden, maybe. i volunteer with this neighborhood garden network, and there it's just... hands in dirt, everybody's equal, nobody's the main event\nalso my friends, i guess? they don't treat me like a function. they just want me around"
+  },
+  {
+    "role": "interviewer",
+    "content": "The garden sounds like a place where you're fully present, not just facilitating. Tell me about it — how did you get involved, and what's a typical Saturday there like?"
+  },
+  {
+    "role": "respondent",
+    "content": "i started like, end of 2021? a neighbor dragged me to a planting day and i just kept going back\ntypical saturday: show up, there's coffee in a thermos, we do whatever the season needs — weeding, planting, hauling mulch. i mostly set up tables and signs, which is very on brand for me\nbut i also get my hands dirty. it's the one place i don't feel like the person with the clipboard"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"I don't feel like the person with the clipboard\" — that's a nice image. Who else is in that garden network? What are those people like?"
+  },
+  {
+    "role": "respondent",
+    "content": "a real mix. a lot of retired folks, a couple of people my age, one guy who knows an alarming amount about compost\nthere's a woman named judith who runs most of the saturdays and has zero patience for people who don't show up, but she remembers everyone's name and what they planted\nit's the least competitive group of people i've ever been around. nobody's networking. they're just there"
+  },
+  {
+    "role": "interviewer",
+    "content": "Judith sounds like a force. Let me shift to something more practical for a bit — you mentioned your job at Northstar; I'd like to understand the money side of your life. How does it work, month to month — what comes in, what goes out?"
+  },
+  {
+    "role": "respondent",
+    "content": "okay, the practical stuff. i get a salary from northstar, it's steady, not huge. my rent's the big thing going out, then groceries, the usual\nportland rent is no joke. it's manageable but it's not like i'm putting away a ton every month\ni'm not in debt or anything, i just watch it more than people probably guess"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Watch it more than people probably guess\" — what does watching it look like? Are there things you skip or decisions you weigh carefully that maybe others wouldn't notice?"
+  },
+  {
+    "role": "respondent",
+    "content": "like, i make coffee at home most days instead of the four dollar thing. i pack leftovers. when friends want to do a big dinner out i'm the one quietly suggesting the cheaper place\ni think about what a thing costs before i say yes, kind of automatically. most people don't, they just say yes and figure it out later\nit's not a whole thing. it just lives in the background of every small decision"
+  },
+  {
+    "role": "interviewer",
+    "content": "That background hum of cost — I get it. Let me ask one practical thing: say the car breaks down, or a medical bill shows up out of nowhere. What happens then?"
+  },
+  {
+    "role": "respondent",
+    "content": "small stuff, i'm fine, i keep a little cushion. i'm not living check to check, thank god\nbut a real surprise? like a few thousand? that would be tight. i'd have to rearrange things\nand i'd probably end up asking my parents, which i hate doing. not because they'd say no, just because it feels like undoing something"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Undoing something\" — that's a strong way to put it. Undoing what, exactly?"
+  },
+  {
+    "role": "respondent",
+    "content": "the being-an-adult thing, i guess. like i got myself here on my own and asking for money makes me five years old again\ni know that's not rational. they'd help in a heartbeat. it's my own thing, not theirs"
+  },
+  {
+    "role": "interviewer",
+    "content": "That makes sense — it's about who you get to be, not about the money. Let me ask about the people around you now. You've mentioned friends and your parents — is there a partner, or someone you're close to in that way?"
+  },
+  {
+    "role": "respondent",
+    "content": "no, not right now\nthere was someone for a while but that ended, and honestly i don't really want to get into it today if that's okay\nmy friends are the people i'm close to. and my parents, weirdly, in a quiet way"
+  },
+  {
+    "role": "interviewer",
+    "content": "Of course, we can leave that. Let me stay with what you just said — your friends, and your parents \"in a quiet way.\" Tell me about your friends. Who are they, and how did you all find each other?"
+  },
+  {
+    "role": "respondent",
+    "content": "there's sam, from college — we've known each other forever at this point. and priya, i met her through work stuff a few years ago and we just stuck\nit's a small group honestly. i'm not one of those people with forty friends and a group chat that never stops. it's more like three or four people i actually keep up with\nwhich suits me fine. quality over volume, or whatever"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Quality over volume\" — fair enough. When was the last time you saw Priya or Sam? What do you all do together?"
+  },
+  {
+    "role": "respondent",
+    "content": "priya, like two weeks ago, we grabbed coffee and she talked for an hour about her apartment hunt and i mostly listened\nsam i saw... hmm, maybe a month? he's bad at making plans, i'm always the one organizing it, which feels on brand\nwe just get food and talk. nothing exciting. that's kind of the point"
+  },
+  {
+    "role": "interviewer",
+    "content": "That sounds like a good kind of unexciting. Let me ask about your place — you mentioned rent is the big thing going out. Tell me about where you live now. How did you end up there?"
+  },
+  {
+    "role": "respondent",
+    "content": "it's a one-bedroom on the east side, nothing fancy. the kitchen counter is too small for how much i cook, but i've made peace with it\nfound it kind of fast like three years ago? i think i was just relieved to have my own place, didn't look around much\nthe rent's gone up since then, obviously. same as everywhere here"
+  },
+  {
+    "role": "interviewer",
+    "content": "You said you found it fast and didn't look around much — like you were just relieved to have your own place. What was going on at that time that made having your own space feel so important?"
+  },
+  {
+    "role": "respondent",
+    "content": "i didn't say that on purpose, i just meant... it was a rushed period, that's all\ni was sort of untangling my life from someone else's at the time. having my own place again mattered more than the counter being small"
+  },
+  {
+    "role": "interviewer",
+    "content": "That makes sense — sometimes the timing matters more than the details. Let me ask about the neighborhood itself. What's it like where you live — do you know your neighbors, do you feel at home there?"
+  },
+  {
+    "role": "respondent",
+    "content": "i know them in the nodding way, not the come-over-for-dinner way. one guy across the hall, we say hi when we both get mail at the same time\nthe garden's really where the neighborhood feels like a neighborhood for me. i know more people at the plots than in my own building\nand yeah, i feel at home. more than i expected to, honestly"
+  },
+  {
+    "role": "interviewer",
+    "content": "That's a good thing to hear — feeling more at home than you expected. Let me ask about your health, in your own words. How are you doing these days, physically and otherwise?"
+  },
+  {
+    "role": "respondent",
+    "content": "physically, fine. like, boringly fine. the desk job doesn't help, i sit too much, but i bike places so it evens out\notherwise... honestly, better than i've been in a while. it's been a steady year. tired, but the normal tired. not the kind that means something's wrong"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Better than you've been in a while\" — that's worth sitting with. What changed, or what's different now, that made this year steadier?"
+  },
+  {
+    "role": "respondent",
+    "content": "honestly i don't have a clean reason, and i've thought about it\nnothing dramatic changed. it was more like things just slowly stopped being hard. work got routine, the garden kept me sane, my own place, my own rhythm\ni think i stopped waiting for the quiet to turn into something and just... settled into it. which is kind of the whole theme here, huh"
+  },
+  {
+    "role": "interviewer",
+    "content": "That does seem to be the theme — settling into the quiet instead of waiting for it to change. Let me ask about what matters to you more broadly. Do you have a sense of values or beliefs that guide how you live — religious, spiritual, or just your own code?"
+  },
+  {
+    "role": "respondent",
+    "content": "not religious, my family wasn't either. spiritual, not really, though the garden gets close to something on a good morning\nmy own code is pretty simple, honestly. show up when you said you would. do the boring thing right. don't make other people clean up after you\ni think reliability is underrated as a value. it's not flashy but it's most of who i trust"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Reliability is underrated\" — that's a value I don't hear named often. Let me ask about the bigger picture. When you think about the next five years, what do you hope for, and what worries you?"
+  },
+  {
+    "role": "respondent",
+    "content": "okay, this is the question i don't have a good answer to\nwhat i hope for is kind of vague. more of my own thing, maybe. not just the background part forever. and money that isn't a low-level hum in my head all the time\nwhat worries me is that nothing changes and i don't notice. like i wake up in five years and it's the exact same week on repeat and i never decided anything, i just drifted"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"Drifting\" — that's the fear, that you never decide and just drift. If you could make one decision now that would keep you off that path, what would it be?"
+  },
+  {
+    "role": "respondent",
+    "content": "honestly? i think i'd have to decide to stop waiting to be asked\nlike i've spent my whole life being good at the support role and nobody's ever going to tap me on the shoulder and go \"you, now it's your turn.\" i'd have to just... do the thing myself\nand i don't fully know what the thing is yet. which is maybe why i haven't done it"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"I don't fully know what the thing is yet\" — that's honest. If you let yourself imagine it, even vaguely, what would \"doing the thing yourself\" look like? Not the perfect version, just the first step."
+  },
+  {
+    "role": "respondent",
+    "content": "so i said i'm not a designer, but the drawing thing never totally left. i still sketch layouts when i'm bored in a meeting\nif i imagine it, it's something with space. like a small community space — a room that works for people, that feels like the garden feels. not a big thing, just mine\nfirst step? maybe actually sketching it instead of scribbling it in a meeting and throwing it away. that's embarrassing to admit"
+  },
+  {
+    "role": "interviewer",
+    "content": "That's not embarrassing — that's the most concrete thing you've said all day. If you sketched that room, what would be in it? What makes a room \"work\" for people?"
+  },
+  {
+    "role": "respondent",
+    "content": "light, first of all. rooms with bad overhead light feel like a waiting room, and most of them have bad overhead light\nand seating that isn't all facing one direction, like a classroom. you want a couple of little clusters so a shy person can sit at the edge and still be part of it\nand something living. a plant, whatever. a room that has a plant in it behaves differently, i swear"
+  },
+  {
+    "role": "interviewer",
+    "content": "\"A room that has a plant in it behaves differently\" — I believe you. That's a real design principle. Before we wrap up, I want to make sure I haven't missed anything. Is there anything important about your life that I didn't ask about — anything you'd want someone to know?"
+  },
+  {
+    "role": "respondent",
+    "content": "i don't know, i think you got most of it\nmaybe just that i didn't expect to say half of what i said today. i came in thinking this would be weird and awkward and it was mostly... nice?\nand i actually sketched a corner of that room in my head while we were talking, which i didn't plan on. so. thanks, i guess"
+  },
+  {
+    "role": "interviewer",
+    "content": "That's a lovely thing to hear — and I'm glad the room started sketching itself in your head. Thank you for being so open with me today; the quiet house, the color-coded schedules, the garden, all of it painted a real picture. I hope you do put that sketch on paper. Take care of yourself, and thanks again for your time."
+  }
+]

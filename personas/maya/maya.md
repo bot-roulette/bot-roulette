@@ -1,0 +1,12 @@
+Maya Chen lives in Portland, OR. She earned a Bachelor of Arts in Communication from Western Valley University in 2021 [EST: roughly early-to-mid twenties]. Her work has all been in Portland: a summer 2020 internship at Riverbend Arts Collective doing community event setup, attendee check-in, post-event surveys, and spreadsheet entry; then Administrative Assistant at Cedar & Finch Design from 2021 to 2023, managing calendars and client meetings for four designers, formatting proposals, maintaining client files, routing invoices, coordinating travel and correspondence, and reorganizing shared folders; then Project Coordinator at Northstar Community Studio from 2023 to the present, coordinating timelines and weekly check-ins for a team of six across three community programs, organizing 10–15 workshops and public events a year, preparing agendas, notes, status summaries and participant communications, maintaining program records and compiling survey feedback for quarterly reviews, and helping standardize event checklists. Selected projects: a Workshop Registration Refresh (revising confirmation emails and tracking sheets for a recurring workshop series) and a Community Feedback Summary (organizing survey responses into a report of themes and suggestions). Since 2022 she has volunteered as an Event Helper with the Portland Neighborhood Garden Network, assisting with seasonal community events and preparing printed materials and attendee sign-in.
+
+Languages: English [EST — inferred from location, education and CV language]; the CV lists no other languages.
+
+Knows: communication (academic degree); event logistics, scheduling, task tracking and meeting support; client correspondence, editing and status updates; Google Workspace, Microsoft Office, Trello, Zoom; community-program and design-office administration; survey compilation and program recordkeeping.
+
+No evidence of: management or supervision of staff, budgeting or finance, fundraising or grant writing, marketing or social media, technical or data-analysis tools beyond spreadsheets, languages other than English, or work outside Portland.
+
+Self-presentation (claims, not facts):
+- "Project coordinator with experience supporting community programs and creative teams."
+- "Coordinates schedules, events, documentation, and stakeholder communication from planning through delivery."
+- "Recognized for reliable follow-through, clear writing, and keeping multiple workstreams organized."
