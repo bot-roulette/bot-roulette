@@ -224,5 +224,6 @@ __marimo__/
 # Generated conversation datasets + their evaluation reports
 datasets/
 chats/
+personas/
 # Persona creation logs (web app): they hold local file paths
 generation_log.txt
