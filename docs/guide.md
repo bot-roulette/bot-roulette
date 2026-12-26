@@ -1,4 +1,4 @@
-Guide
+# Guide
 
 Setting up bot-roulette, creating personas, chatting with them and
 measuring the result. [The method](method.md) explains what happens
