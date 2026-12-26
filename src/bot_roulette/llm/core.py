@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from loguru import logger
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 
 from .openai_compatible import _check_url
 from .openrouter import OPENROUTER_URL
@@ -174,8 +174,10 @@ def complete(
     "error" body and no choices or with a choice carrying an "error" next
     to whatever was written before it, which the OpenAI client neither
     raises on nor retries. Real HTTP errors are not retried here: the
-    client already retries the transient ones itself. Every attempt goes
-    to the server and model the call started with.
+    client already retries the transient ones itself. The one exception
+    is a server that refuses a system message because it isn't the first
+    message (see _late_system_as_notes). Every attempt goes to the server
+    and model the call started with.
     """
     # Read once, together: the web app's settings can move ``llm`` to
     # another server while a call is under way, and a retry must not
@@ -191,15 +193,20 @@ def complete(
     }
     if body:
         kwargs["extra_body"] = body
+    kwargs.update(model=model, temperature=temperature)
     attempts = max(1, attempts)
     for attempt in range(1, attempts + 1):
         check_cancelled()
-        response = client.chat.completions.create(
-            model=model,
-            temperature=temperature,
-            messages=messages,
-            **kwargs,
-        )
+        try:
+            response = client.chat.completions.create(messages=messages, **kwargs)
+        except APIStatusError as e:
+            # vLLM and LM Studio refuse with a 400, llama.cpp with a 500.
+            noted = _late_system_as_notes(messages)
+            if e.status_code not in (400, 500) or noted == messages:
+                raise
+            messages = noted  # for the next attempts too
+            check_cancelled()
+            response = client.chat.completions.create(messages=messages, **kwargs)
         try:
             return _usable_content(first_choice(response))
         except UnusableOutput as e:
@@ -207,6 +214,32 @@ def complete(
                 raise
             logger.warning(f"{e}; asking again ({attempt}/{attempts})")
     raise AssertionError("unreachable")
+
+
+def _late_system_as_notes(messages: list[dict]) -> list[dict]:
+    """``messages`` with every system message after the first one moved
+    into the user message before it, as a note.
+
+    The interviewer's status note and the judge's correction are system
+    messages at the end of the chat. Most models take them there, some
+    by design (DeepSeek V4.1), so that is how they are sent first. But
+    the chat templates of others (Qwen 3.5 and later) only allow a system
+    message at the start, and the server refuses the whole request: an
+    interview would stop at its second question, and the redrafts the
+    judge asks for would be lost without a word.
+    """
+    noted: list[dict] = []
+    for message in messages:
+        if message["role"] != "system" or not noted:
+            noted.append(message)
+            continue
+        note = f"(system note)\n{message['content']}"
+        last = noted[-1]
+        if last["role"] == "user" and isinstance(last["content"], str):
+            noted[-1] = {**last, "content": f"{last['content']}\n\n{note}"}
+        else:
+            noted.append({"role": "user", "content": note})
+    return noted
 
 
 def first_choice(response):
