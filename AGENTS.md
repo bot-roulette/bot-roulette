@@ -1,6 +1,8 @@
-bot-roulette simulates ordinary people with a language model. README.md
-explains the method and maps the modules. Most modules start with a docstring
-that says why they work the way they do: read it before you change the file.
+bot-roulette simulates ordinary people with a language model. `docs/method.md`
+explains the method and `docs/library.md` maps the modules: read the section
+about what you're changing, not the whole file. Most modules start with a
+docstring that says why they work the way they do: read it before you change
+the file.
 
 ## Commands
 
@@ -44,8 +46,9 @@ green `pytest` says nothing about a prompt change.
 - The chat protocol is in `webapp/bot_roulette_web/server.py`, both in its
   docstring and its handlers, and in `static/index.html`: change them together.
   No test runs the page, so try it in a browser.
-- README.md repeats many values from the code, such as temperatures and
-  limits. When you change something it describes, update it too.
+- `README.md` and `docs/` repeat many values from the code, such as
+  temperatures and limits. When you change something they describe, update them
+  too.
 - Ask before adding a dependency. The project is also offered under a
   commercial license, so GPL and AGPL packages, like PyMuPDF, are out.
 
