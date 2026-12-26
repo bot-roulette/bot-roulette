@@ -33,6 +33,21 @@ from bot_roulette.chat.parsing import (
             "<state>s</state><thoughts>t</thoughts><reply>ti voglio bene <3 [NEXT] <NEXT> ok</reply>",
             ("s", "t", "ti voglio bene <3 [NEXT] <NEXT> ok"),
         ),
+        # DeepSeek closing our blocks with its own tool-call markup, as in
+        # two real turns: the bars are fullwidth (U+FF5C).
+        (
+            "<state>nothing is expected of me</｜DSML｜ parameter>\n<thoughts>god, yes.</thoughts>\n"
+            "<reply>prouder of that than i should've been</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+            ("nothing is expected of me", "god, yes.", "prouder of that than i should've been"),
+        ),
+        ("<state>s</state><thoughts>t</thoughts>\nciao <3</｜DSML｜ parameter>", ("s", "t", "ciao <3")),
+        # A whole turn written as a tool call has no reply: its thoughts
+        # would pass for one.
+        (
+            '<｜DSML｜ calls>\n<｜DSML｜ parameter name="thoughts" string="true">secret</｜DSML｜ parameter>\n'
+            '<｜DSML｜ parameter name="reply" string="true">ciao</｜DSML｜ parameter>\n</｜DSML｜ calls>',
+            ("", "", ""),
+        ),
     ],
 )
 def test_parse_response(raw, expected):
@@ -73,3 +88,11 @@ def test_format_response_round_trips():
 @pytest.mark.parametrize("prose", ["a < b ma 5 > 3", "ti voglio bene <3", "<--"])
 def test_stray_tag_detector_ignores_prose(prose):
     assert not STRAY_TAGS_RE.search(prose)
+
+
+@pytest.mark.parametrize(
+    "markup",
+    ["</｜DSML｜ parameter>", '<｜｜DSML｜｜invoke name="x">', "<DSML｜tool_calls>", "</ | DSML | tool_calls>"],
+)
+def test_stray_tag_detector_finds_deepseek_markup_however_it_is_written(markup):
+    assert STRAY_TAGS_RE.fullmatch(markup)
