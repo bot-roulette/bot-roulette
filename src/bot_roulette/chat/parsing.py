@@ -62,9 +62,21 @@ REPLY_RE = _tolerant_re(_TAG_NAMES["reply"])
 # The attribute part is the shared _TAG_ATTRS grammar (see above): only
 # whitespace + `name="value"` pairs, then the closing bracket. Prose
 # containing comparisons ("a < b ma 5 > 3") is not a tag.
+#
+# The second half is DeepSeek's own tool-call markup, which it sometimes
+# writes in place of our closing tags: a reply once ended in
+# "</｜DSML｜ parameter>", with "</｜DSML｜ invoke>" and "</｜DSML｜ calls>"
+# shown as two more bubbles. Its bars (fullwidth, U+FF5C) kept it from
+# matching as a tag name. Providers also send them doubled, missing or
+# as plain "|", hence anything in angle brackets that says DSML: no one
+# types that.
 STRAY_TAGS_RE = re.compile(
     rf"<\s*/?\s*[A-Za-z][\w-]*{_TAG_ATTRS}\s*/?\s*>"
+    r"|<[^<>]*DSML[^<>]*>"
 )
+# An opening tag of that markup: the model wrote the turn, or part of it,
+# as a tool call (see parse_response).
+_DSML_OPEN_RE = re.compile(r"<[^<>/]*DSML")
 # ...except the scenario markers, which are meaningful and are handled
 # later (NEXT splits bubbles, LEAVE ends the chat). The model writes them
 # as <NEXT> often enough — by analogy with the real tags — that stripping
@@ -99,9 +111,10 @@ def parse_response(response: str) -> tuple[str, str, str]:
     2. Extract each block with tolerant regexes (first match wins;
        content of duplicated blocks is joined).
     3. The reply is the <reply> block if present; otherwise everything
-       left after removing the state/thoughts blocks. If neither exists
-       the reply is EMPTY: the thoughts are private and are never
-       promoted to a message (Persona.__call__ retries instead).
+       left after removing the state/thoughts blocks. If neither exists,
+       or the turn was written as a tool call, the reply is EMPTY: the
+       thoughts are private and are never promoted to a message
+       (Persona.__call__ retries instead).
     """
     text = _FENCE_RE.sub("", response.strip()).strip()
 
@@ -113,14 +126,17 @@ def parse_response(response: str) -> tuple[str, str, str]:
     thoughts = extract(THOUGHTS_RE)
     reply = extract(REPLY_RE)
 
-    if not reply:
+    if not reply and not _DSML_OPEN_RE.search(text):
         # No <reply> block at all: whatever is outside the other blocks
-        # is the reply (handles "state/thoughts then bare text").
+        # is the reply (handles "state/thoughts then bare text"). Not
+        # when the turn was written as a tool call: the thoughts may be
+        # in it, and without the markup they'd read as part of the reply.
         leftover = THOUGHTS_RE.sub("", STATE_RE.sub("", text))
         reply = _clean(leftover)
-    # Still empty means the model emitted only state/thoughts. Leave it
-    # empty: falling back to the thoughts would send the inner monologue
-    # — which the other person must never see — as a chat message.
+    # Still empty means the model emitted only state/thoughts, or a tool
+    # call. Leave it empty: falling back to the thoughts would send the
+    # inner monologue — which the other person must never see — as a chat
+    # message.
 
     return state, thoughts, reply
 
