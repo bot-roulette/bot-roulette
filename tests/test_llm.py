@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from openai import APIStatusError
 
 from bot_roulette.llm import LLM, Cancelled, UnusableOutput, complete, extract_json, set_cancel_event
 
@@ -59,6 +60,44 @@ def test_complete_raises_unusable_output(make_llm, outcome, message):
     llm, _ = make_llm(outcome)
     with pytest.raises(UnusableOutput, match=message):
         complete(llm, [])
+
+
+def _refusal(status):
+    """What the OpenAI client raises for a request the server refused."""
+    response = httpx.Response(status, request=httpx.Request("POST", "http://localhost/v1"))
+    return APIStatusError("System message must be at the beginning.", response=response, body=None)
+
+
+INTERVIEW = [
+    {"role": "system", "content": "You are an interviewer."},
+    {"role": "user", "content": "(Start.)"},
+    {"role": "assistant", "content": "Where do you live?"},
+    {"role": "user", "content": "Turin."},
+    {"role": "system", "content": "STATUS: 1 question used."},
+]
+
+
+@pytest.mark.parametrize("status", [400, 500])  # vLLM and LM Studio; llama.cpp
+def test_a_late_system_message_the_server_refuses_becomes_a_note(make_llm, status):
+    # Qwen 3.5 and later take a system message only at the start.
+    llm, fake = make_llm(_refusal(status), "", "Since when?")
+    assert complete(llm, INTERVIEW, attempts=2) == "Since when?"
+    first, *after = [r["messages"] for r in fake.requests]
+    assert first == INTERVIEW  # as it is, for the models that take it
+    assert len(after) == 2  # the second attempt doesn't ask to be refused again
+    for messages in after:
+        assert messages[:3] == INTERVIEW[:3]
+        assert messages[3:] == [
+            {"role": "user", "content": "Turin.\n\n(system note)\nSTATUS: 1 question used."}
+        ]
+
+
+@pytest.mark.parametrize("messages, status", [(INTERVIEW[:4], 400), (INTERVIEW, 401)])
+def test_any_other_refusal_is_raised_at_once(make_llm, messages, status):
+    llm, fake = make_llm(_refusal(status), "never sent")
+    with pytest.raises(APIStatusError):
+        complete(llm, messages)
+    assert len(fake.requests) == 1
 
 
 def test_every_attempt_goes_where_the_call_started(make_llm):
