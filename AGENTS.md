@@ -46,11 +46,21 @@ green `pytest` says nothing about a prompt change.
 - The chat protocol is in `webapp/bot_roulette_web/server.py`, both in its
   docstring and its handlers, and in `static/index.html`: change them together.
   No test runs the page, so try it in a browser.
-- `README.md` and `docs/` repeat many values from the code, such as
-  temperatures and limits. When you change something they describe, update them
-  too.
 - Ask before adding a dependency. The project is also offered under a
   commercial license, so GPL and AGPL packages, like PyMuPDF, are out.
+
+## Documentation
+
+The code, `README.md`, `docs/` and this file must always agree, and no test
+checks that they do. The docs repeat many values from the code, such as
+temperatures and limits.
+
+- When you change something they describe, such as a command, a setting, a
+  default, a behavior or a file name, update them in the same change.
+- Before you finish, search them for what you changed, and say which ones you
+  updated or that none needed it.
+- If they already disagree with the code, ask the user which one is right.
+- `CLAUDE.md` and `GEMINI.md` only import this file, so never edit them.
 
 ## Money, keys and personal data
 
