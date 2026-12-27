@@ -51,6 +51,7 @@ from .chat import (
 from .config import Config, CreationConfig, RandomPersonasConfig, load_config
 from .creation import (
     PersonaIdentity,
+    UnusablePDF,
     build_persona_from_cv,
     build_random_persona,
     calibrate_voice,
@@ -63,6 +64,7 @@ from .creation import (
 from .evaluation import build_dataset, evaluate_dataset, load_dataset
 from .llm import (
     LLM,
+    MODEL_ERRORS,
     Cancelled,
     ImageModel,
     OpenRouterUnavailable,
@@ -85,6 +87,7 @@ from .persona import (
     assistant_scenario,
     find_chat_ready_personas,
     find_enriched_personas,
+    find_unfinished_personas,
     generate_entry_story,
     generate_task_story,
     live_assistant_scenario,
@@ -102,6 +105,7 @@ __all__ = [
     "DEFAULT_MAX_TURNS",
     "LEAVE_RE",
     "LLM",
+    "MODEL_ERRORS",
     "Assistant",
     "Cancelled",
     "Config",
@@ -118,6 +122,7 @@ __all__ = [
     "ServerUnavailable",
     "Turn",
     "UnusableOutput",
+    "UnusablePDF",
     "Verdict",
     "assistant_scenario",
     "build_dataset",
@@ -134,6 +139,7 @@ __all__ = [
     "extract_json",
     "find_chat_ready_personas",
     "find_enriched_personas",
+    "find_unfinished_personas",
     "format_response",
     "generate_entry_story",
     "generate_image",

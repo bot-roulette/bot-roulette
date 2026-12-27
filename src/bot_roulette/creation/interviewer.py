@@ -6,9 +6,12 @@ persona-agnostic: it only sees the interviewee's answers, one at a time,
 and produces the next interviewer turn.
 """
 
+from collections.abc import Callable
+
 from loguru import logger
 
 from ..chat.engine import Persona
+from ..chat.parsing import parse_response, split_bubbles
 from ..llm.core import GENERATION_ATTEMPTS, LLM, complete
 
 
@@ -161,6 +164,21 @@ relationships, health, beliefs, and hopes.
 """
 
 
+def _said_so_far(persona: Persona) -> list[dict]:
+    """The questions and answers in ``persona.history``, as the
+    interviewer keeps them: its own turns are the 'assistant' ones, and
+    an answer is only what was said, never the state and thoughts the
+    persona remembers with it."""
+    said = []
+    for message in persona.history[1:]:
+        if message["role"] == "user":
+            said.append({"role": "assistant", "content": message["content"]})
+        else:
+            _, _, reply = parse_response(message["content"])
+            said.append({"role": "user", "content": "\n".join(split_bubbles(reply))})
+    return said
+
+
 class Interviewer:
     """Stateful AVP-style interviewer.
 
@@ -188,53 +206,34 @@ class Interviewer:
         self.temperature = temperature
 
 
-    def __call__(self, persona: Persona):
+    def __call__(
+        self, persona: Persona, *, after_answer: Callable[[], None] | None = None
+    ):
+        """Interview ``persona`` and return the transcript.
 
+        An interview that was cut short goes on from where it stopped:
+        the questions already in ``persona.history`` (see
+        Persona.restore_history) are not asked again. ``after_answer`` is
+        called after every answer, for the caller to save that history.
+        """
         history = [
             {"role": "system", "content": INTERVIEWER_SYSTEM_PROMPT},
             {"role": "user", "content": self.OPENING_CUE},
+            *_said_so_far(persona),
         ]
-        question = complete(
-            self.llm, history, temperature=self.temperature,
-            attempts=GENERATION_ATTEMPTS,
-        )
-        is_done = END_MARKER in question
-        question = question.replace(END_MARKER, "").strip()
-        if question:
-            history.append({"role": "assistant", "content": question})
 
         # Hard stop: never more than max_turns + closing_reserve questions,
         # even if the model refuses to emit the END_MARKER.
         hard_limit = self.max_turns + self.closing_reserve
         while True:
-            if is_done:
-                logger.info("--- Interview complete ---")
-                break
-            if not question:
-                # An empty interviewer turn was skipped in history; asking
-                # the persona to answer it would desynchronize the
-                # transcript (respondent turn with no interviewer turn).
-                logger.warning(
-                    "--- Interviewer produced an empty turn; ending interview ---"
-                )
-                break
-            answer = persona(question).reply
-            history.append({"role": "user", "content": answer})
-
-            logger.info("=== Interviewer ===")
-            logger.info(question)
-            logger.info("=== Persona ===")
-            logger.info(answer)
-
             used = sum(1 for m in history if m["role"] == "assistant")
             if used >= hard_limit:
                 logger.info("--- Question budget exhausted, forcing interview end ---")
                 break
 
             messages = history.copy()
-            extra_instruction = self._budget_note(history)
-            if extra_instruction:
-                messages+=[{"role": "system", "content": extra_instruction}]    
+            if used:  # the opening question gets no status note
+                messages+=[{"role": "system", "content": self._budget_note(history)}]
 
             question = complete(
                 self.llm, messages, temperature=self.temperature,
@@ -248,6 +247,27 @@ class Interviewer:
             question = question.replace(END_MARKER, "").strip()
             if question:
                 history.append({"role": "assistant", "content": question})
+
+            if is_done:
+                logger.info("--- Interview complete ---")
+                break
+            if not question:
+                # An empty interviewer turn was skipped in history; asking
+                # the persona to answer it would desynchronize the
+                # transcript (respondent turn with no interviewer turn).
+                logger.warning(
+                    "--- Interviewer produced an empty turn; ending interview ---"
+                )
+                break
+            answer = persona(question).reply
+            history.append({"role": "user", "content": answer})
+            if after_answer is not None:
+                after_answer()
+
+            logger.info("=== Interviewer ===")
+            logger.info(question)
+            logger.info("=== Persona ===")
+            logger.info(answer)
 
         history = history[2:]  # drop the system prompt and the opening cue
         role_map = {"assistant": "interviewer", "user": "respondent"}

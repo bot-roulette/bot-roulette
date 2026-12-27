@@ -15,7 +15,8 @@ def judge_with(make_llm, persona_config, *outcomes):
 
 def test_pass(make_llm, persona_config):
     judge, fake = judge_with(make_llm, persona_config, '{"passed": true}')
-    assert judge(HISTORY, "s", "t", "ciao").passed
+    verdict = judge(HISTORY, "s", "t", "ciao")
+    assert verdict.passed and not verdict.error
     request = fake.requests[0]
     assert request["temperature"] == 0.0
     # JSON and no reasoning, each asked the way the LLM's server takes it.
@@ -36,8 +37,10 @@ def test_fail_carries_violation_and_critique(make_llm, persona_config):
 
 def test_garbage_and_errors_fail_open(make_llm, persona_config):
     judge, _ = judge_with(make_llm, persona_config, "no json at all", RuntimeError("API down"))
-    assert judge(HISTORY, "s", "t", "ciao").passed
-    assert judge(HISTORY, "s", "t", "ciao").passed
+    unreadable, down = judge(HISTORY, "s", "t", "ciao"), judge(HISTORY, "s", "t", "ciao")
+    assert unreadable.passed and down.passed
+    # Passed, but not checked: the verdict says so.
+    assert "can't be read" in unreadable.error and down.error == "API down"
 
 
 def test_history_shows_only_what_was_sent(make_llm, persona_config):

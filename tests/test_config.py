@@ -51,6 +51,7 @@ def test_sections_nobody_declared_are_rejected():
         # config.yaml that still lists them is told which key to drop.
         (lambda d: d["random_personas"].update(countries=["Italy"]), "countries"),
         (lambda d: d["random_personas"]["age_bands"].append("25_34"), "25_34"),
+        (lambda d: d["random_personas"]["age_bands"].append("16-24"), "'16-24' must stay between 18 and 100"),
     ],
 )
 def test_problems_are_named(tmp_path, data, mutate, message):

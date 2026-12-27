@@ -34,6 +34,7 @@ class _Section(BaseModel):
 
 
 class CreationConfig(_Section):
+    cv_max_pages: PositiveInt
     interview_questions: PositiveInt
     voice_partners: PositiveInt
     voice_turns: PositiveInt
@@ -47,6 +48,10 @@ class CreationConfig(_Section):
 
 
 _AGE_BAND_RE = re.compile(r"^(\d{1,3})-(\d{1,3})$")
+
+# Every persona is an adult, whether their age comes from a band below or
+# is fixed when creating them (see creation/random_persona.py).
+MIN_AGE, MAX_AGE = 18, 100
 
 
 class RandomPersonasConfig(_Section):
@@ -68,6 +73,8 @@ class RandomPersonasConfig(_Section):
             m = _AGE_BAND_RE.match(band)
             if not m or int(m[1]) > int(m[2]):
                 raise ValueError(f'age band {band!r} must look like "25-34"')
+            if int(m[1]) < MIN_AGE or int(m[2]) > MAX_AGE:
+                raise ValueError(f"age band {band!r} must stay between {MIN_AGE} and {MAX_AGE}")
         return bands
 
 

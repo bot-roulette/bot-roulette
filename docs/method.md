@@ -175,8 +175,9 @@ show each one as a message of its own. In the stranger scenario a reply
 can also end with `[LEAVE]`, the app's leave button: the chat closes,
 after a last half-sentence or without a word. Models don't always write
 the format perfectly, so the parser is forgiving: unclosed, duplicated,
-capitalized or invented tags, `<NEXT>` or `[NEXT` for a marker. Anything
-that still leaks into a bubble is counted by the evaluation.
+capitalized or invented tags, `<NEXT>` or `[NEXT` for a marker, a
+`[LEAVE]` after the reply's closing tag. Anything that still leaks into a
+bubble is counted by the evaluation.
 
 ## The consistency judge
 
@@ -210,12 +211,15 @@ again. Whatever that second verdict, the last usable draft is sent.
 
 The judge also fails open: an API error or an unreadable verdict counts
 as a pass. It can delay a turn by one redraft, but never block or kill a
-conversation. Every turn records its verdict and its redrafts, and the
-evaluation reports both.
+conversation. It never fails in silence, though: the log says so, and the
+turn is recorded as not judged, with the reason. Every turn records its
+verdict and its redrafts, and the evaluation reports both, along with
+the turns that went unchecked.
 
-It runs in web chats and spectator mode (`web.judge` in `config.yaml`),
-in CLI chats and datasets unless `--no-judge` is given, and on every
-answer of the creation interview. Voice-calibration chats skip it: they
+It runs in the web app's chats, spectator mode and assistant mode
+(`web.judge` in `config.yaml`), in CLI chats, assistant sessions and
+datasets unless `--no-judge` is given, and on every answer of the
+creation interview. Voice-calibration chats skip it: they
 are style samples nobody reads as a chat, and the judge would roughly
 double the cost.
 
@@ -292,7 +296,9 @@ know. From there, one shared pipeline:
    university study, through the same engine as any chat, judge
    included. It opens up gradually, misremembers dates, lights up on
    some topics and refuses others. The transcript of what was said is
-   saved in the root folder.
+   saved in the root folder. Until it is complete, the interview is saved
+   after every answer, so a run that fails halfway through it goes on
+   from the next question.
 3. **Field notes.** An analyst reads the transcript the way a
    qualitative researcher writes up an interview, in eight sections:
    biographical facts, life history, people, daily life and habits,
@@ -418,8 +424,10 @@ and none is stored with the persona.
 
 One convincing chat proves little, so the same engine also runs
 headless, in batch. A dataset has every pair of enriched personas text
-each other as strangers and keeps every turn: state, thoughts, bubbles,
-verdict, redrafts. Each conversation gets one shared moment, drawn at
+each other as strangers (except two versions of the same person, such as
+a persona and its rebuild) and keeps every turn: state, thoughts, bubbles,
+verdict, redrafts, along with the model that wrote it, so that two models
+can be compared. Each conversation gets one shared moment, drawn at
 random from the past week so the entry stories don't all land on the
 same hour. Who opens alternates between repetitions, since the opener
 sets the topic. An evaluation then measures the dataset in two
@@ -427,12 +435,14 @@ deliberately separate layers:
 
 - **Mechanical metrics, with no model involved.** Turns, bubbles and
   their length, and who spoke more. How many drafts the judge rejected
-  (a drift rate for the prompt) and how many failing turns were sent
-  anyway (the real defects). *Format leaks*, meaning a tag, a stray
+  (a drift rate for the prompt), how many failing turns were sent
+  anyway (the real defects) and how many the judge couldn't check.
+  *Format leaks*, meaning a tag, a stray
   `[NEXT]`/`[LEAVE]` or an empty reply reaching a bubble: these must
   always be zero, since each one is a parser regression. And decoding
-  artifacts: characters from another script mid-sentence, or the same
-  four words twice in one message.
+  artifacts: a script that isn't the writer's own mixed into a message
+  (a message all in Japanese is just Japanese), or the same four words
+  twice in one message (one word repeated is laughter, not an artifact).
 - **An LLM rubric** per conversation: 1–5 scores, each with one line of
   evidence, for humanness, distinctiveness, consistency, engagement and
   absence of assistant leak. It ends with a verdict: human, suspicious

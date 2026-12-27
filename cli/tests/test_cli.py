@@ -1,6 +1,12 @@
-import pytest
+import io
+import shutil
+import sys
 
-from bot_roulette import LLM
+import httpx
+import pytest
+from openai import APIConnectionError
+
+from bot_roulette import LLM, load_persona
 from bot_roulette_cli import main as cli
 
 COMMANDS = ("chat", "assist", "cv", "random", "enrich", "dataset", "evaluate")
@@ -18,6 +24,8 @@ def run(argv, capsys):
         code = 0
     except SystemExit as e:
         code = e.code
+    except KeyboardInterrupt:  # let through, it would end the whole test run
+        code = "KeyboardInterrupt"
     captured = capsys.readouterr()
     return code, captured.out, captured.err
 
@@ -64,6 +72,67 @@ def test_chat(home, fake_llm, monkeypatch, capsys):
     assert len(fake.requests) == 2
 
 
+def test_chat_goes_on_when_stdout_has_no_emoji(home, fake_llm, monkeypatch):
+    fake_llm("- an entry story", reply("ciao 😂"))
+    answers = iter(["ciao", "/quit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")  # as when piped, on Windows
+    monkeypatch.setattr(sys, "stdout", stdout)
+    cli.main(["chat", str(home.anna), "--no-judge"])
+    stdout.flush()
+    out = stdout.buffer.getvalue().decode("cp1252")
+    assert "Anna: ciao ?" in out and out.rstrip().endswith("--- Conversation ended ---")
+
+
+def test_ctrl_c_while_the_persona_answers_ends_the_chat(home, fake_llm, monkeypatch, capsys):
+    fake_llm("- an entry story", KeyboardInterrupt())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "ciao")
+    code, out, _ = run(["chat", str(home.anna), "--no-judge"], capsys)
+    assert code == 0 and out.rstrip().endswith("--- Conversation ended ---")
+
+
+def test_a_failed_reply_can_be_asked_for_again(home, fake_llm, monkeypatch, capsys):
+    down = [RuntimeError("the model is down")] * 3  # every attempt at one reply
+    fake = fake_llm("- an entry story", *down, reply("eccomi"))
+    answers = iter(["ciao", "", "/quit"])  # Enter alone sends it again
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    code, out, _ = run(["chat", str(home.anna), "--no-judge"], capsys)
+    assert code == 0 and "no reply: the model is down" in out and "Anna: eccomi" in out
+    assert [m["content"] for m in fake.requests[-1]["messages"][1:]] == ["ciao"]
+
+
+def test_a_model_call_that_fails_is_told_in_one_line(home, fake_llm, capsys):
+    fake_llm(APIConnectionError(request=httpx.Request("POST", "http://localhost/v1")))
+    code, _, _ = run(["chat", str(home.anna)], capsys)
+    assert code == "the model call failed: Connection error."
+
+
+def test_ctrl_c_in_a_long_run_is_told_in_one_line(home, fake_llm, capsys):
+    fake_llm("NAME: Anna | FULL_NAME: Anna Rossi\n\nAnna, 30. Languages: English.", KeyboardInterrupt())
+    code, _, err = run(RANDOM, capsys)
+    assert code == 130 and err.endswith("--- stopped ---\n") and "Traceback" not in err
+
+
+@pytest.mark.parametrize(
+    "argv, problem",
+    [
+        (["chat", "personas/anna_1"], "is a folder: did you mean"),
+        (["assist", "personas", "--task", "x"], "is a folder: give a persona's YAML file"),
+        (["chat", "personas/anna_1/anna.md"], "is not a persona config"),
+        (["enrich", "personas/anna_1"], "is a folder: did you mean"),
+        (["evaluate", "personas", "--no-rubric"], "no conversations found in personas"),
+        (["cv", "--pdf", "personas"], "no PDF file at personas"),
+        (["cv", "--pdf", "config.yaml"], "this PDF can't be read"),
+    ],
+)
+def test_a_wrong_path_is_explained(home, fake_llm, monkeypatch, argv, problem, capsys):
+    fake = fake_llm()
+    monkeypatch.chdir(home.path)
+    code, _, err = run(argv, capsys)
+    assert code == 2 and problem in err
+    assert fake.requests == []
+
+
 def test_assist(home, fake_llm, capsys):
     fake = fake_llm(
         "- a task story", reply("cover letter pls"), "Sure! Here's a draft.", reply("[LEAVE]")
@@ -97,6 +166,34 @@ def test_dataset_then_evaluate(home, fake_llm, capsys):
 def test_a_dataset_needs_two_personas(home, capsys):
     code, _, err = run(["dataset", "--personas", "anna_1"], capsys)
     assert code == 2 and "need at least 2 enriched personas" in err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["dataset", "--repeats", "0"],
+        ["dataset", "--turns", "-3"],
+        ["assist", "anna.yaml", "--task", "x", "--turns", "0"],
+        ["cv", "--pdf", "cv.pdf", "--max-turns", "0"],
+        RANDOM + ["--max-turns", "many"],
+    ],
+)
+def test_counts_start_at_one(argv, capsys):
+    code, _, err = run(argv, capsys)
+    assert code == 2 and f"argument {argv[-2]}: must be a whole number from 1 up" in err
+
+
+def test_enrich_with_no_one_to_text_makes_the_persona_ready(home, fake_llm, capsys):
+    shutil.rmtree(home.rosa.parent)
+    home.anna.write_text(
+        home.anna.read_text(encoding="utf-8").replace("calibrated: true", "calibrated: false"),
+        encoding="utf-8",
+    )
+    fake_llm()
+    assert run(["enrich", str(home.anna)], capsys)[0] == 0
+    assert load_persona(home.anna).chat_ready
+    # Again, there is nothing it can do: that is still an error.
+    assert "did not rewrite HOW YOU TEXT" in run(["enrich", str(home.anna)], capsys)[0]
 
 
 def test_a_developed_root_is_not_resumed(home, fake_llm, capsys):

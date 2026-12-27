@@ -36,6 +36,7 @@ from loguru import logger
 from ..config import CreationConfig
 from ..llm.core import GENERATION_ATTEMPTS, LLM, UnusableOutput, complete
 from ..llm.images import ImageModel
+from ..persona.spec import load_enriched_personas
 from .pipeline import develop_persona
 
 READ_PAGE_PROMPT = (
@@ -103,31 +104,59 @@ Output format — output EXACTLY two blocks:
 """
 
 
+# The header line as models really write it: in bold or backticks, or in
+# other capitals ("**Name:** Anna | **Full name:** Anna Rossi").
+_NAME_HEADER_RE = re.compile(
+    r"^[\s>#*_`]*NAME[\s*_`]*:(.+?)\|[\s*_`]*FULL[ _]?NAME[\s*_`]*:(.+)$",
+    re.MULTILINE | re.IGNORECASE,
+)
+# What may be left around the text once the header is taken out: the
+# fence or the "---" that closed it, or the fence that closes the answer.
+_HEADER_CLOSING_RE = re.compile(r"^(?:(?:```\w*|-{3,})\s*)+|\s*```$")
+
+
 def parse_name_header(raw: str) -> dict:
     """Parse the ``NAME: ... | FULL_NAME: ...`` header line produced by the
     CV extractor and the random generator. Returns {name, full_name, core}.
-    Raises if the header is missing: the parser never invents a name
-    itself. (The CV extractor's prompt does let the model answer
-    "unknown" for a CV that names nobody; that answer is kept.)
+    Raises UnusableOutput if the header is missing (the parser never
+    invents a name itself) or nothing follows it: a persona without a core
+    would still go through a whole paid interview. (The CV extractor's
+    prompt does let the model answer "unknown" for a CV that names nobody;
+    that answer is kept.)
     """
     # re.search (not re.match): the model sometimes prefixes the header
     # with a fence or a line of preamble; the header is valid on ANY
     # line, and failing here throws away a paid generation.
-    header_match = re.search(
-        r"^NAME:\s*(.+?)\s*\|\s*FULL_NAME:\s*(.+?)\s*$",
-        raw,
-        re.MULTILINE,
+    header_match = _NAME_HEADER_RE.search(raw)
+    name, full_name = (
+        (part.strip(" \t\r*_`") for part in header_match.groups()) if header_match else ("", "")
     )
-    if not header_match:
-        raise RuntimeError(
+    if not (name and full_name):
+        raise UnusableOutput(
             "Model output is missing the 'NAME: ... | FULL_NAME: ...' "
             f"header line. Output started with: {raw[:200]!r}"
         )
-    return {
-        "name": header_match.group(1).strip(),
-        "full_name": header_match.group(2).strip(),
-        "core": raw[header_match.end():].strip(),
-    }
+    core = _HEADER_CLOSING_RE.sub("", raw[header_match.end():].strip()).strip()
+    if not core:
+        raise UnusableOutput(f"Model output has only the header line: {raw[:200]!r}")
+    return {"name": name, "full_name": full_name, "core": core}
+
+
+def complete_sketch(llm: LLM, messages: list[dict], **options) -> dict:
+    """A model call that writes a persona v0.1, read by parse_name_header.
+
+    Made again when the answer can't be read: one badly formatted answer
+    used to fail the creation, with every page of the CV already paid for.
+    """
+    for attempt in range(1, GENERATION_ATTEMPTS + 1):
+        raw = complete(llm, messages, attempts=GENERATION_ATTEMPTS, **options)
+        try:
+            return parse_name_header(raw)
+        except UnusableOutput as e:
+            if attempt == GENERATION_ATTEMPTS:
+                raise
+            logger.warning(f"{e}; asking again ({attempt}/{GENERATION_ATTEMPTS})")
+    raise AssertionError("unreachable")
 
 
 # Both CV steps switch the model's own reasoning off (reasoning=False):
@@ -146,13 +175,22 @@ _PDFIUM_LOCK = threading.Lock()
 _BLANK_PAGE_RE = re.compile(r"\W*blank page\W*", re.IGNORECASE)
 
 
-def _page_images(pdf_path: str | Path) -> list[str]:
+class UnusablePDF(ValueError):
+    """A PDF that can't be imported as a CV: unreadable, or too long."""
+
+
+def _page_images(content: bytes, max_pages: int | None) -> list[str]:
     """The PDF's pages as JPEG data URLs, leaving out blank ones."""
     images = []
     with _PDFIUM_LOCK:
         # Closed by hand: pypdfium2 4.x documents aren't context managers.
-        pdf = pdfium.PdfDocument(Path(pdf_path).read_bytes())
+        pdf = pdfium.PdfDocument(content)
         try:
+            if max_pages is not None and len(pdf) > max_pages:
+                raise UnusablePDF(
+                    f"this PDF has {len(pdf)} pages, and a CV can have at most "
+                    f"{max_pages} (cv_max_pages in config.yaml)"
+                )
             for page in pdf:
                 scale = min(_RENDER_SCALE, _MAX_PAGE_SIDE / max(*page.get_size(), 1))
                 image = page.render(scale=scale).to_pil().convert("RGB")
@@ -173,11 +211,16 @@ class PDFToMarkdown:
     def __init__(self, llm: LLM):
         self.llm = llm
 
-    def __call__(self, pdf_path: str | Path) -> str:
+    def __call__(self, pdf: str | Path | bytes, *, max_pages: int | None = None) -> str:
         """Step 1: PDF -> markdown. The model reads the document one page
         at a time, as an image, so a scan reads like any other PDF (the
-        model must accept images)."""
-        images = _page_images(pdf_path)
+        model must accept images). UnusablePDF, before any call, if it
+        can't be read or has more than ``max_pages`` pages."""
+        content = pdf if isinstance(pdf, bytes) else Path(pdf).read_bytes()
+        try:
+            images = _page_images(content, max_pages)
+        except pdfium.PdfiumError as e:
+            raise UnusablePDF(f"this PDF can't be read: {e}") from e
         pages = []
         for n, image in enumerate(images, 1):
             logger.info(f"Reading page {n}/{len(images)}")
@@ -206,17 +249,15 @@ class PersonaFromCV:
 
         Returns a dict with keys ``name``, ``full_name``, and ``core``.
         """
-        raw = complete(
+        return complete_sketch(
             self.llm,
             [
                 {"role": "system", "content": CV_EXTRACTOR_SYSTEM_PROMPT},
                 {"role": "user", "content": cv_markdown},
             ],
             temperature=0,
-            attempts=GENERATION_ATTEMPTS,
             reasoning=False,
         )
-        return parse_name_header(raw)
 
 
 def write_root_persona(name: str, full_name: str, core: str, *, root: str | Path) -> Path:
@@ -240,16 +281,21 @@ def write_root_persona(name: str, full_name: str, core: str, *, root: str | Path
         *(f"com{i}" for i in range(1, 10)),
         *(f"lpt{i}" for i in range(1, 10)),
     }
-    if stem.casefold() in windows_reserved:
+    # "none" can't be a folder either: as a parent, it means there is none.
+    if stem.casefold() in windows_reserved | {"none"}:
         stem = f"persona_{stem}"
     # Absolute, NOT relative to the process CWD: callers find personas
     # by scanning this same folder, so a folder created relative to some
     # other working directory would never be found.
     base_dir = Path(root).resolve()
     base_dir.mkdir(parents=True, exist_ok=True)
+    # The name of a root that was deleted is still taken while an enriched
+    # persona gives it as its parent: a new root would pass for the old
+    # one, already developed, and could never be resumed.
+    parents = {spec.parent for _, spec in load_enriched_personas(base_dir)}
     persona_dir = base_dir / stem
     n = 2
-    while persona_dir.exists():
+    while persona_dir.exists() or persona_dir.name in parents:
         persona_dir = base_dir / f"{stem}{n}"
         n += 1
     stem = persona_dir.name
@@ -282,11 +328,13 @@ def write_root_persona(name: str, full_name: str, core: str, *, root: str | Path
     return config_path
 
 
-def create_root_persona(llm: LLM, pdf_path: str | Path, *, root: str | Path) -> Path:
+def create_root_persona(
+    llm: LLM, pdf: str | Path | bytes, *, root: str | Path, max_pages: int | None = None
+) -> Path:
     """Stages 1-2: CV pdf -> persona v0.1 folder in ``root``. Returns the
     YAML config path."""
-    logger.info(f"--- Transcribing CV: {pdf_path} ---")
-    md = PDFToMarkdown(llm)(pdf_path)
+    logger.info("--- Transcribing CV" + ("" if isinstance(pdf, bytes) else f": {pdf}") + " ---")
+    md = PDFToMarkdown(llm)(pdf, max_pages=max_pages)
 
     logger.info("--- Extracting persona v0.1 from CV ---")
     result = PersonaFromCV(llm)(md)
@@ -298,17 +346,19 @@ def create_root_persona(llm: LLM, pdf_path: str | Path, *, root: str | Path) -> 
 
 def build_persona_from_cv(
     llm: LLM,
-    pdf_path: str | Path,
+    pdf: str | Path | bytes,
     *,
     root: str | Path,
     creation: CreationConfig,
     max_turns: int | None = None,
     image_model: ImageModel | None = None,
 ) -> Path:
-    """Full pipeline: CV pdf -> interviewed, enriched, chat-ready persona
-    in the personas folder ``root``, with a portrait if given an
-    ``image_model``. Returns the enriched YAML config."""
-    config_path = create_root_persona(llm, pdf_path, root=root)
+    """Full pipeline: CV pdf (its path, or its content) -> interviewed,
+    enriched, chat-ready persona in the personas folder ``root``, with a
+    portrait if given an ``image_model``. Returns the enriched YAML config.
+    UnusablePDF, before any model call, if the PDF can't be read or has
+    more pages than ``creation.cv_max_pages``."""
+    config_path = create_root_persona(llm, pdf, root=root, max_pages=creation.cv_max_pages)
     return develop_persona(
         llm, config_path, creation=creation, max_turns=max_turns,
         image_model=image_model,

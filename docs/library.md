@@ -63,7 +63,8 @@ for programs that switch models while they run.
 `LLM.openai_compatible(base_url, model, api_key=None)` builds one for a
 server's address; without a key it sends a placeholder, never a key
 from the environment. An `LLM` also says
-how a request asks its server for JSON (`json_format`), for no
+how a request asks its server for JSON (`json_format`; a server that
+refuses it is asked in the older JSON mode, then not at all), for no
 reasoning (`reasoning_off`) and for web search (`web_search`, only the
 AI assistant asks for it): `LLM.openrouter` sets OpenRouter's fields;
 elsewhere reasoning is left to the server, unless you set the switch
@@ -81,10 +82,11 @@ the web app use nothing else.
 ```
 personas/
   giulia/                       # root v0.1 (parent: none) — interviewed, never chatted with
-    giulia.yaml                 # config: name, full_name, core, parent
+    giulia.yaml                 # config: name, full_name, core, parent (and seed_traits, if invented)
     giulia.md                   # the core: biography, looks, personality, voice
     appearance_giulia_*.json    # asked what it looks like, before the interview
     portrait.png                # passport photo (with IMAGE_MODEL), copied into the enriched folder
+    unfinished_interview.json   # the interview so far, to go on from if the run fails (deleted once complete)
     interview_giulia_*.json     # interview transcript(s)
   giulia_20260714_212108/       # enriched (parent: giulia) — this is what you chat with
     giulia.yaml
@@ -127,7 +129,7 @@ src/bot_roulette/
 │   └── images.py           ImageModel: the image model that draws portraits (OpenRouter, or OpenAI's image API)
 ├── config.py             settings models and strict loader (creation, random_personas)
 ├── persona/              what a persona is
-│   ├── spec.py             loading persona folders; finding enriched / chat-ready personas
+│   ├── spec.py             loading persona folders; finding enriched / chat-ready / unfinished personas
 │   └── scenarios.py        INTERVIEW constant + per-session PAIRED entry stories and ASSISTANT task stories
 ├── chat/                 talking to a persona
 │   ├── engine.py           Persona: one conversation with one persona
@@ -168,4 +170,6 @@ pytest
 from the repository root runs the library's tests (`tests/`) and both
 apps' (`cli/tests/`, `webapp/tests/`). No test calls a real model: a
 fake client stands in for it, and the checks with OpenRouter and with a
-local server are faked too.
+local server are faked too. GitHub runs them on every push to `main` and
+every pull request, on Linux and Windows, with Python 3.10 and 3.13
+([`tests.yml`](../.github/workflows/tests.yml)).

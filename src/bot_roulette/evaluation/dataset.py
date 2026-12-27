@@ -1,9 +1,10 @@
 """Offline dataset of persona-to-persona conversations.
 
 ``build_dataset`` has every pair of the given personas text each other
-(``chat.run_conversation``: the web app's spectator mode, headless) and
-writes the conversations to disk so they can be evaluated later (see
-evaluate.py). The CLI's ``bot-roulette dataset`` is a front end to it.
+(``chat.run_conversation``: the web app's spectator mode, headless),
+except two versions of the same person, and writes the conversations to
+disk so they can be evaluated later (see evaluate.py). The CLI's
+``bot-roulette dataset`` is a front end to it.
 
 Output layout::
 
@@ -13,10 +14,10 @@ Output layout::
       conv_0002_...
 
 Each conversation JSON holds the full turn list (state, thoughts, reply
-bubbles, judge verdict) plus both entry stories. Note: the evaluator
-currently reads only the profiles and the transcript (see
-evaluate.score_conversation) — the stories are recorded for inspection
-and for reproducing a conversation, not scored.
+bubbles, judge verdict), both entry stories and the model that wrote it.
+Note: the evaluator currently reads only the profiles and the transcript
+(see evaluate.score_conversation) — the stories are recorded for
+inspection and for reproducing a conversation, not scored.
 """
 
 from __future__ import annotations
@@ -32,11 +33,23 @@ from loguru import logger
 
 from ..chat.conversation import DEFAULT_MAX_TURNS, Conversation, Turn, run_conversation
 from ..llm.core import LLM
+from ..persona.spec import load_persona
 
 
 def _pairs(configs: list[Path]) -> list[tuple[Path, Path]]:
-    """All unordered pairs. Who speaks first is decided per repetition."""
-    return list(itertools.combinations(configs, 2))
+    """All unordered pairs of different people. Who speaks first is
+    decided per repetition.
+
+    A persona and its rebuild are two folders of the same person (same
+    ``parent``): paired, they would text themselves, which says nothing
+    about two people meeting. Voice calibration leaves them out too (see
+    enrich._pick_voice_partners).
+    """
+    parents = {config: load_persona(config).parent for config in configs}
+    return [
+        (a, b) for a, b in itertools.combinations(configs, 2)
+        if parents[a] == "none" or parents[a] != parents[b]
+    ]
 
 
 def build_dataset(
@@ -54,14 +67,23 @@ def build_dataset(
     Conversations are saved one file at a time, as they finish: a run of
     dozens of conversations is long enough that an interrupted batch must
     still leave usable data behind.
+
+    ``out_dir`` must not hold a dataset already: ValueError if it does.
+    The new manifest would replace the old one, whose conversations then
+    stayed in the folder but were never evaluated again.
     """
     rng = rng or random.Random()
     pairs = _pairs(configs)
     if not pairs:
         raise ValueError(
-            "need at least 2 enriched personas to build a dataset "
-            f"(found {len(configs)})"
+            "need at least 2 different people to build a dataset (found "
+            f"{len(configs)} persona folder(s); versions of the same person "
+            "are never paired)"
         )
+    out_dir = Path(out_dir)
+    if (out_dir / "manifest.json").exists() or any(out_dir.glob("conv_*.json")):
+        raise ValueError(f"{out_dir} already holds a dataset: choose another folder")
+    model = llm.resolve_model()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     total = len(pairs) * repeats
@@ -118,6 +140,7 @@ def build_dataset(
                 json.dumps(
                     {
                         "created": created,
+                        "model": model,
                         "personas": [c.parent.name for c in configs],
                         "repeats": repeats,
                         "max_turns": max_turns,
@@ -134,10 +157,14 @@ def build_dataset(
 
 
 def load_conversation(path: str | Path) -> Conversation:
-    """Read one conversation JSON back into a Conversation."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    turns = [Turn(**t) for t in data.pop("turns", [])]
-    return Conversation(**data, turns=turns)
+    """Read one conversation JSON back into a Conversation. ValueError,
+    naming the file, if it doesn't hold one."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        turns = [Turn(**t) for t in data.pop("turns", [])]
+        return Conversation(**data, turns=turns)
+    except (ValueError, TypeError, AttributeError) as e:
+        raise ValueError(f"{path} doesn't hold a conversation ({e})") from e
 
 
 def load_dataset(out_dir: str | Path) -> list[Conversation]:

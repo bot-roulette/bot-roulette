@@ -9,7 +9,8 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class FakeClient:
-    """Stands in for openai.OpenAI: scripted replies, in order."""
+    """Stands in for openai.OpenAI: scripted replies, in order. An
+    exception is raised instead."""
 
     def __init__(self, *replies):
         self.replies = list(replies)
@@ -18,7 +19,10 @@ class FakeClient:
 
     def _create(self, **kwargs):
         self.requests.append(kwargs)
-        message = SimpleNamespace(content=self.replies.pop(0), reasoning=None)
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        message = SimpleNamespace(content=reply, reasoning=None)
         return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
 
 

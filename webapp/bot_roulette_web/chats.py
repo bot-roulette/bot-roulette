@@ -143,6 +143,12 @@ def list_chats(persona_id: str) -> list[dict]:
     return out
 
 
+def exists(persona_id: str, chat_id: str) -> bool:
+    """Whether the chat has a file. Once it was saved, False means that
+    it was deleted."""
+    return _chat_path(persona_id, chat_id).is_file()
+
+
 def load_chat(persona_id: str, chat_id: str) -> dict | None:
     """One chat's full record, or None if it doesn't exist or is malformed.
 

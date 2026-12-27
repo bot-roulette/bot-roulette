@@ -11,8 +11,10 @@ Design goals, in order:
    observable violations, never for tone, rudeness, brevity, wrongness,
    or unhelpfulness (those are usually the persona working as intended).
 2. The judge never kills a turn. If it errors, times out, or emits
-   garbage, the caller treats the response as passed. If regeneration
-   attempts run out, the last draft is sent anyway.
+   garbage, the caller treats the response as passed, and the verdict
+   says why there is none (Verdict.error): unchecked is not the same as
+   checked and passed. If regeneration attempts run out, the last draft
+   is sent anyway.
 3. The judge evaluates the whole candidate — state, thoughts, AND reply.
 
 The verdict is parsed from strict JSON; anything unparseable = pass
@@ -58,6 +60,7 @@ class Verdict(BaseModel):
     passed: bool
     violation: str = ""   # which check failed (empty when passed)
     critique: str = ""    # one line; becomes the regeneration instruction
+    error: str = ""       # why the judge gave no verdict (it then passes)
 
 
 _JUDGE_SYSTEM = """You are a quality gate for a simulated-person chat. A language
@@ -209,7 +212,7 @@ def _parse_verdict(raw: str) -> Verdict:
             violation=violation,
             critique=str(data.get("critique") or "").strip(),
         )
-    return Verdict(passed=True)
+    return Verdict(passed=True, error="" if passed else "its answer can't be read")
 
 
 class Judge:
@@ -231,7 +234,8 @@ class Judge:
         reply: str,
     ) -> Verdict:
         """Judge a candidate response. Never raises: any failure of the
-        judge itself (API error, malformed JSON) returns a pass."""
+        judge itself (API error, malformed JSON) returns a pass, with the
+        reason in its ``error``."""
         try:
             # Building the prompt is part of the judge's work and can
             # fail too (_format_history walks the history and re-parses
@@ -265,7 +269,12 @@ class Judge:
                 as_json=True,
                 reasoning=False,
             )
-            return _parse_verdict(raw)
-        except Exception:
-            pass  # fail-open: the judge must never kill a turn
-        return Verdict(passed=True)
+            verdict = _parse_verdict(raw)
+        except Exception as e:  # fail-open: the judge must never kill a turn
+            verdict = Verdict(passed=True, error=str(e) or type(e).__name__)
+        if verdict.error:
+            # Never in silence: on a server that refused every one of its
+            # requests, the judge was off without a word in the log, and
+            # the datasets recorded each turn as checked and passed.
+            logger.warning(f"no verdict from the judge, the reply goes unchecked: {verdict.error}")
+        return verdict

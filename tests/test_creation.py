@@ -6,18 +6,25 @@ import random
 import httpx
 import pytest
 import yaml
+from loguru import logger
 from PIL import Image
 
 from bot_roulette.chat import Persona
 from bot_roulette.chat.conversation import Conversation, Turn
 from bot_roulette.creation import (
     PersonaIdentity,
+    UnusablePDF,
     build_random_persona,
     develop_persona,
+    rebuild_from_notes,
     resume_development,
 )
 from bot_roulette.creation.appearance import APPEARANCE_QUESTION, describe_appearance, draw_portrait
-from bot_roulette.creation.cv_parser import create_root_persona, write_root_persona
+from bot_roulette.creation.cv_parser import (
+    create_root_persona,
+    parse_name_header,
+    write_root_persona,
+)
 from bot_roulette.creation.enrich import (
     _extract_how_you_text,
     _pick_voice_partners,
@@ -30,7 +37,7 @@ from bot_roulette.creation.random_persona import (
     sample_seed_traits,
     validate_fixed_seed_traits,
 )
-from bot_roulette.llm import ImageModel, UnusableOutput
+from bot_roulette.llm import Cancelled, ImageModel, UnusableOutput
 from bot_roulette.persona import load_persona
 
 ENRICHED_CORE = (
@@ -48,6 +55,47 @@ def test_root_personas_are_written_into_the_given_folder(tmp_path):
     assert first == root.resolve() / "anna_maria" / "anna_maria.yaml"
     assert second.parent.name == "anna_maria2"
     assert load_persona(first).parent == "none"
+
+
+def test_the_name_of_a_deleted_root_is_not_used_again(tmp_path, write_persona):
+    # Its enriched persona is still there: a new root called "anna" would
+    # pass for already developed, and could never be resumed.
+    write_persona(tmp_path, "anna_1", name="Anna", parent="anna")
+    assert write_root_persona("Anna", "Anna Rossi", "core", root=tmp_path).parent.name == "anna2"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "**NAME: Anna | FULL_NAME: Anna Rossi**",
+        "**Name:** Anna | **Full name:** Anna Rossi",
+        "```yaml\nNAME: Anna | FULL_NAME: Anna Rossi\n```",
+        "---\nNAME: Anna | FULL_NAME: Anna Rossi\n---",
+    ],
+)
+def test_the_name_header_is_read_however_the_model_dresses_it(header):
+    sketch = {"name": "Anna", "full_name": "Anna Rossi", "core": "Anna, 30."}
+    assert parse_name_header(f"{header}\n\nAnna, 30.") == sketch
+
+
+def test_a_sketch_that_can_t_be_read_is_asked_for_again(make_llm, library_config):
+    llm, fake = make_llm(
+        "Anna Rossi, 30, lives in Turin.",       # no header
+        "NAME: Anna | FULL_NAME: Anna Rossi\n",  # and no sketch
+        "NAME: Anna | FULL_NAME: Anna Rossi\n\nAnna, 30.",
+    )
+    result = generate_random_persona(llm, ANNA, library_config.random_personas, seed=7)
+    assert result["core"] == "Anna, 30." and len(fake.requests) == 3
+
+
+@pytest.mark.parametrize(
+    "header", ["NAME: Minjun | FULL_NAME: Kim Minjun", "NAME: Kim | FULL_NAME: Kim Minjun"]
+)
+def test_a_family_name_written_first_doesn_t_scramble_the_sketch(make_llm, library_config, header):
+    minjun = PersonaIdentity(first_name="Minjun", surname="Kim", sex="male", country="South Korea")
+    llm, _ = make_llm(f"{header}\n\nKim Minjun, 31. Minjun lives with the Kim family.")
+    result = generate_random_persona(llm, minjun, library_config.random_personas, seed=7)
+    assert result["core"] == "Minjun Kim, 31. Minjun lives with the Kim family."
 
 
 def make_pdf(*pages):
@@ -109,6 +157,21 @@ def test_a_cv_is_read_page_by_page_with_the_model_reasoning_off(tmp_path, make_l
     for request in (*reads, extraction):
         assert request["temperature"] == 0
         assert request["extra_body"] == {"think": False}
+
+
+@pytest.mark.parametrize(
+    "pdf, problem",
+    [
+        (make_pdf(*[("a book", 595, 842)] * 3), "3 pages, and a CV can have at most 2"),
+        (b"%PDF-1.4 cut short", "can't be read"),
+    ],
+    ids=["too long", "unreadable"],
+)
+def test_a_pdf_that_can_t_be_a_cv_costs_no_call(tmp_path, make_llm, pdf, problem):
+    llm, fake = make_llm()
+    with pytest.raises(UnusablePDF, match=problem):
+        create_root_persona(llm, pdf, root=tmp_path, max_pages=2)
+    assert fake.requests == []
 
 
 def test_a_document_without_text_is_rejected_before_the_extraction(tmp_path, make_llm):
@@ -366,6 +429,97 @@ def test_saved_looks_and_interview_are_reused(tmp_path, make_llm, library_config
     enriched = develop_persona(llm, config, creation=library_config.creation)
     assert load_persona(enriched).parent == "anna"
     assert len(fake.requests) == 2
+
+
+def test_an_interview_cut_short_goes_on_from_the_last_answer(
+    tmp_path, make_llm, library_config, write_persona, reply
+):
+    config = _interviewed_root(tmp_path, write_persona)
+    (config.parent / "interview_anna_1.json").unlink()  # only the looks were saved
+    llm, _ = make_llm(
+        "Where were you born?", reply(thoughts="SECRET", text="a Torino [NEXT] in centro"),
+        '{"passed": true}',
+        "And your family?", *[RuntimeError("out of credits")] * 3,
+    )
+    with pytest.raises(RuntimeError, match="out of credits"):
+        develop_persona(llm, config, creation=library_config.creation)
+
+    llm, fake = make_llm(
+        "Any siblings?", reply(text="un fratello"), '{"passed": true}',
+        f"Thank you. {END_MARKER}", "FIELD NOTES", ENRICHED_CORE,
+    )
+    enriched = develop_persona(llm, config, creation=library_config.creation)
+    # The interviewer remembers what was said, and only that...
+    _, _, asked, answered, status = fake.requests[0]["messages"]
+    assert asked == {"role": "assistant", "content": "Where were you born?"}
+    assert answered == {"role": "user", "content": "a Torino\nin centro"}
+    assert "used 1 of 40 questions" in status["content"]
+    # ...the persona also what it thought.
+    assert "SECRET" in fake.requests[1]["messages"][2]["content"]
+    (transcript,) = config.parent.glob("interview_*.json")
+    assert [turn["content"] for turn in json.loads(transcript.read_text(encoding="utf-8"))] == [
+        "Where were you born?", "a Torino\nin centro", "Any siblings?", "un fratello", "Thank you.",
+    ]
+    for folder in (config.parent, enriched.parent):
+        assert not list(folder.glob("unfinished_*"))
+
+
+@pytest.fixture
+def library_log():
+    """The library's log messages, off by default."""
+    messages = []
+    logger.enable("bot_roulette")
+    sink = logger.add(lambda message: messages.append(str(message).strip()), format="{message}")
+    yield messages
+    logger.remove(sink)
+    logger.disable("bot_roulette")
+
+
+def test_a_run_stopped_in_voice_calibration_says_how_to_finish_it(
+    tmp_path, make_llm, library_config, write_persona, library_log
+):
+    config = _interviewed_root(tmp_path, write_persona)
+    write_persona(tmp_path, "rosa_1", name="Rosa", parent="rosa", calibrated=True)
+    llm, _ = make_llm("FIELD NOTES", ENRICHED_CORE, Cancelled("stopped by the user"))
+    with pytest.raises(Cancelled):
+        develop_persona(llm, config, creation=library_config.creation)
+    # Not the root: it is already developed, so resuming it is refused.
+    (enriched,) = tmp_path.glob("anna_*/anna.yaml")
+    assert library_log[-1].endswith(f"bot-roulette enrich {enriched}")
+
+
+def test_a_rebuild_whose_calibration_fails_says_how_to_finish_it(
+    tmp_path, make_llm, library_config, write_persona, library_log, monkeypatch
+):
+    write_persona(tmp_path, "anna", name="Anna")
+    enriched = write_persona(tmp_path, "anna_1", name="Anna", parent="anna")
+    (enriched.parent / "field_notes_1.md").write_text("FIELD NOTES", encoding="utf-8")
+    write_persona(tmp_path, "rosa_1", name="Rosa", parent="rosa", calibrated=True)
+    monkeypatch.setattr("bot_roulette.creation.enrich.run_conversation", _stranger_chat(0))
+    llm, _ = make_llm(ENRICHED_CORE)
+    rebuilt = rebuild_from_notes(llm, enriched, creation=library_config.creation)
+    assert "not chat-ready" in library_log[-1]
+    assert library_log[-1].endswith(f"bot-roulette enrich {rebuilt / 'anna.yaml'}")
+
+
+def test_a_new_folder_never_overwrites_a_core_kept_elsewhere(
+    tmp_path, make_llm, library_config, write_persona
+):
+    config = _interviewed_root(tmp_path, write_persona)
+    shared = (config.parent / "anna.md").rename(tmp_path / "shared.md")
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("core: anna.md", "core: ../shared.md"),
+        encoding="utf-8",
+    )
+    original = shared.read_text(encoding="utf-8")
+    llm, _ = make_llm("FIELD NOTES", ENRICHED_CORE, ENRICHED_CORE)
+    enriched = develop_persona(llm, config, creation=library_config.creation)
+    assert (enriched.parent / "shared.md").read_text(encoding="utf-8") == ENRICHED_CORE
+    # Moved away: the rebuild would take the same name within a second.
+    enriched = enriched.parent.rename(tmp_path / "anna_1") / enriched.name
+    rebuilt = rebuild_from_notes(llm, enriched, creation=library_config.creation)
+    assert (rebuilt / "shared.md").read_text(encoding="utf-8") == ENRICHED_CORE
+    assert shared.read_text(encoding="utf-8") == original
 
 
 def _image_api(monkeypatch, outcome):

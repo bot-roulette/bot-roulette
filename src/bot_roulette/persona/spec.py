@@ -18,13 +18,19 @@ The YAML config:
     parent: none               # persona this was enriched from ("none" = root)
     voice_calibrated: false    # true only after HOW YOU TEXT was rewritten
                                # from stranger chats
-    chat_ready: false          # offered for chatting (chat front ends require
-                               # this): voice-calibrated, or calibration was
-                               # skipped because there was no one to text
+    chat_ready: false          # offered for chatting in the web app (the CLI
+                               # takes any persona): voice-calibrated, or
+                               # calibration was skipped because there was
+                               # no one to text
+    seed_traits: ...           # only if invented from scratch: the traits it
+                               # was generated from, kept as a record
 
 When the Enricher creates a new persona, it writes a new folder
-(e.g. ``giulia_20260714_204800/``) with copies of all files plus the
-enriched core, and sets ``parent`` to the source persona's folder name.
+(e.g. ``giulia_20260714_204800/``) with the enriched core, its field
+notes and copies of the source's other files, except the ones that
+belong to the source (its interview, looks exchange and older field
+notes: see enrich._NOT_COPIED), and sets ``parent`` to the source
+persona's folder name.
 Persona folders therefore sit side by side in one folder (the apps use
 ``personas/``): that is the folder the finders below scan, and where
 new and enriched personas are written.
@@ -64,19 +70,30 @@ class PersonaSpec:
 def load_persona(config_path: str | Path) -> PersonaSpec:
     """Load a persona from its coordinating YAML config file.
 
-    The YAML must contain ``name``, ``full_name``, and ``core`` (a path
-    to the core markdown file, relative to the YAML).
+    Only ``core`` is required (a path to the core markdown file, relative
+    to the YAML). Missing or left empty, ``name`` is the YAML's file name,
+    ``full_name`` is ``name`` and ``parent`` is "none".
     """
     config_path = Path(config_path)
     if not config_path.exists():
         raise FileNotFoundError(f"Persona config not found: {config_path}")
 
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    # A core (.md) given in place of its YAML ends up here too.
+    try:
+        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
+        raise ValueError(f"{config_path} is not a persona config: {e}") from e
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{config_path} is not a persona config (a YAML file with a 'core' field)")
     base_dir = config_path.parent
 
-    name = cfg.get("name", config_path.stem)
-    full_name = cfg.get("full_name", name)
-    parent = cfg.get("parent", "none")
+    # Always text: YAML reads a key left empty as None and "name: 1984" as
+    # a number. Handed on as they came, one such name made the web app
+    # fail to list every persona, and an empty parent was neither a root
+    # ("none") nor a folder to look up.
+    name = str(cfg.get("name") or config_path.stem)
+    full_name = str(cfg.get("full_name") or name)
+    parent = str(cfg.get("parent") or "none")
     voice_calibrated = bool(cfg.get("voice_calibrated", False))
     # Calibrated implies ready (folders older than chat_ready lack the key).
     chat_ready = voice_calibrated or bool(cfg.get("chat_ready", False))
@@ -114,6 +131,29 @@ def load_persona(config_path: str | Path) -> PersonaSpec:
     )
 
 
+def _load_personas(root: str | Path) -> list[tuple[Path, PersonaSpec]]:
+    """Every persona in ``root`` with its config path, each read from disk
+    once.
+
+    Once, because a creation job may be rewriting a YAML meanwhile: a file
+    that is unreadable for an instant is skipped here, but reading it again
+    outside this ``except`` raised, and took down the chat being started.
+    """
+    found = []
+    for cfg in sorted(Path(root).glob("*/*.yaml")):
+        try:
+            found.append((cfg, load_persona(cfg)))
+        except Exception:
+            continue
+    return found
+
+
+def load_enriched_personas(root: str | Path) -> list[tuple[Path, PersonaSpec]]:
+    """The enriched personas in ``root`` (see find_enriched_personas) with
+    their config paths."""
+    return [(cfg, spec) for cfg, spec in _load_personas(root) if spec.parent != "none"]
+
+
 def find_enriched_personas(root: str | Path) -> list[Path]:
     """All ENRICHED persona configs in the folder ``root``
     (``root/<persona>/<name>.yaml``).
@@ -123,16 +163,20 @@ def find_enriched_personas(root: str | Path) -> list[Path]:
     partner or a dataset speaker. A chat picker should only offer a subset —
     see ``find_chat_ready_personas``. Unreadable folders are skipped.
     """
-    base = Path(root)
-    ready = []
-    for cfg in sorted(base.glob("*/*.yaml")):
-        try:
-            spec = load_persona(cfg)
-        except Exception:
-            continue
-        if spec.parent and spec.parent != "none":
-            ready.append(cfg)
-    return ready
+    return [cfg for cfg, _ in load_enriched_personas(root)]
+
+
+def find_unfinished_personas(root: str | Path) -> list[Path]:
+    """The v0.1 roots nobody was developed from: their creation failed or
+    was stopped before the enrichment, and creation.resume_development
+    finishes them. A root whose creation is still running is one too.
+    """
+    personas = _load_personas(root)
+    developed = {spec.parent for _, spec in personas}
+    return [
+        cfg for cfg, spec in personas
+        if spec.parent == "none" and cfg.parent.name not in developed
+    ]
 
 
 def find_chat_ready_personas(root: str | Path) -> list[Path]:
@@ -147,10 +191,6 @@ def find_chat_ready_personas(root: str | Path) -> list[Path]:
     Chats should use this list; voice-partner picking uses
     ``find_enriched_personas``.
     """
-    return [
-        cfg
-        for cfg in find_enriched_personas(root)
-        if load_persona(cfg).chat_ready
-    ]
+    return [cfg for cfg, spec in load_enriched_personas(root) if spec.chat_ready]
 
 

@@ -6,7 +6,15 @@ and the image model that draws portraits (images.py).
 The bottom layer: it knows nothing about personas.
 """
 
-from .core import LLM, Cancelled, UnusableOutput, complete, extract_json, set_cancel_event
+from .core import (
+    LLM,
+    MODEL_ERRORS,
+    Cancelled,
+    UnusableOutput,
+    complete,
+    extract_json,
+    set_cancel_event,
+)
 from .images import ImageModel, generate_image
 from .openai_compatible import (
     ServerUnavailable,
@@ -24,6 +32,7 @@ from .openrouter import (
 
 __all__ = [
     "LLM",
+    "MODEL_ERRORS",
     "Cancelled",
     "ImageModel",
     "OpenRouterUnavailable",

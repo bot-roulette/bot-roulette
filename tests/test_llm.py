@@ -100,6 +100,16 @@ def test_any_other_refusal_is_raised_at_once(make_llm, messages, status):
     assert len(fake.requests) == 1
 
 
+@pytest.mark.parametrize("status", [400, 422])
+def test_a_server_that_refuses_the_json_schema_is_asked_another_way(make_llm, status):
+    # DeepSeek's own API takes only the older JSON mode; some take neither.
+    llm, fake = make_llm(_refusal(status), _refusal(status), "", '{"passed": true}')
+    assert complete(llm, [], as_json=True, attempts=2) == '{"passed": true}'
+    asked = [r.get("response_format", {}).get("type") for r in fake.requests]
+    # The second attempt doesn't ask to be refused again.
+    assert asked == ["json_schema", "json_object", None, None]
+
+
 def test_every_attempt_goes_where_the_call_started(make_llm):
     llm, old = make_llm("", "ok")
     llm.json_format, llm.reasoning_off = {"type": "json_object"}, {"reasoning": {"effort": "none"}}
@@ -211,6 +221,20 @@ def test_a_request_reaches_an_openai_compatible_server_with_its_own_key(monkeypa
     assert body["model"] == "qwen2.5vl:7b"
     assert body["response_format"]["type"] == "json_schema"
     assert "reasoning" not in body
+
+
+@pytest.mark.parametrize("make", [
+    lambda: LLM.openrouter(api_key="sk-or-test", model="a/b"),
+    lambda: LLM.openai_compatible("http://localhost:11434/v1", "m"),
+])
+def test_the_system_s_openai_account_is_never_sent(monkeypatch, make):
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-from-the-os")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-from-the-os")
+    seen = []
+    llm = make()
+    llm.client = llm.client.with_options(http_client=_answering(seen))
+    complete(llm, [])
+    assert not {"openai-organization", "openai-project"} & set(seen[0].headers)
 
 
 @pytest.mark.parametrize("url", [

@@ -9,7 +9,8 @@ the file.
 Run everything from the repository root. The code must run on Python 3.10.
 
 - `pip install -r requirements.txt` installs the library, both apps and pytest.
-- `pytest` runs every test against a fake model: no key, no network. Run
+- `pytest` runs every test against a fake model: no key, no network
+  (GitHub runs it too, on Python 3.10 and 3.13). Run
   `webapp/tests/test_web.py` as a whole file: its tests build on each other, so
   one picked out with `::` can fail.
 - There is no formatter. Don't reformat lines you aren't changing.

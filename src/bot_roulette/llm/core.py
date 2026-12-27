@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from loguru import logger
-from openai import APIStatusError, OpenAI
+from openai import APIStatusError, Omit, OpenAI, OpenAIError
 
 from .openai_compatible import _check_url
 from .openrouter import OPENROUTER_URL
@@ -33,6 +33,12 @@ GENERATION_ATTEMPTS = 3
 class UnusableOutput(RuntimeError):
     """The model answered, but with nothing usable: empty content, only a
     reasoning trace, or output cut off at the length limit."""
+
+
+# What a failed model call raises: the server's error (or no server at
+# all), or an answer nothing could be made of. With it, an application
+# can tell these from a bug, and say them in one line.
+MODEL_ERRORS = (OpenAIError, UnusableOutput)
 
 
 class Cancelled(BaseException):
@@ -67,6 +73,14 @@ def check_cancelled() -> None:
 # none gets this placeholder, and ignores it.
 _NO_KEY = "no-key"
 
+# The OpenAI client also takes the organization and the project of an
+# OpenAI account from the system's environment. They mean nothing
+# outside OpenAI, and used to be sent to whatever server the model ran on.
+_NO_OPENAI_ACCOUNT: dict = {"OpenAI-Organization": Omit(), "OpenAI-Project": Omit()}
+
+# The older way to ask for a JSON object (see LLM.json_format).
+_JSON_MODE = {"type": "json_object"}
+
 
 @dataclass
 class LLM:
@@ -83,7 +97,8 @@ class LLM:
     skip the model's reasoning (``complete(reasoning=False)``). The
     defaults suit any OpenAI-compatible server: a JSON schema that allows
     any object (the older "json_object" mode is rejected by some, LM
-    Studio for one), and nothing for reasoning, which most servers only
+    Studio for one; a server that refuses the schema instead is asked
+    again in that mode), and nothing for reasoning, which most servers only
     switch off on the server itself. ``LLM.openrouter`` sets OpenRouter's.
     ``web_search`` is what a request carries to let the model search the
     web when it decides to (``complete(web_search=True)``): nothing by
@@ -106,9 +121,11 @@ class LLM:
     ) -> LLM:
         """An LLM served by OpenRouter (https://openrouter.ai)."""
         return cls(
-            OpenAI(base_url=OPENROUTER_URL, api_key=api_key),
+            OpenAI(
+                base_url=OPENROUTER_URL, api_key=api_key, default_headers=_NO_OPENAI_ACCOUNT
+            ),
             model,
-            json_format={"type": "json_object"},
+            json_format=dict(_JSON_MODE),
             reasoning_off={"reasoning": {"effort": "none"}},
             # A server tool: OpenRouter runs the searches the model asks for.
             web_search={"tools": [{"type": "openrouter:web_search"}]},
@@ -130,7 +147,9 @@ class LLM:
         def key() -> str:
             return (api_key() if callable(api_key) else api_key) or _NO_KEY
 
-        return cls(OpenAI(base_url=base_url, api_key=key), model)
+        return cls(
+            OpenAI(base_url=base_url, api_key=key, default_headers=_NO_OPENAI_ACCOUNT), model
+        )
 
     def resolve_model(self) -> str:
         model = self.model() if callable(self.model) else self.model
@@ -174,10 +193,11 @@ def complete(
     "error" body and no choices or with a choice carrying an "error" next
     to whatever was written before it, which the OpenAI client neither
     raises on nor retries. Real HTTP errors are not retried here: the
-    client already retries the transient ones itself. The one exception
-    is a server that refuses a system message because it isn't the first
-    message (see _late_system_as_notes). Every attempt goes to the server
-    and model the call started with.
+    client already retries the transient ones itself. The exceptions are
+    a server that refuses a system message because it isn't the first
+    message (see _late_system_as_notes), and one that refuses the way it
+    was asked for JSON. Every attempt goes to the server and model the
+    call started with.
     """
     # Read once, together: the web app's settings can move ``llm`` to
     # another server while a call is under way, and a retry must not
@@ -196,17 +216,27 @@ def complete(
     kwargs.update(model=model, temperature=temperature)
     attempts = max(1, attempts)
     for attempt in range(1, attempts + 1):
-        check_cancelled()
-        try:
-            response = client.chat.completions.create(messages=messages, **kwargs)
-        except APIStatusError as e:
-            # vLLM and LM Studio refuse with a 400, llama.cpp with a 500.
-            noted = _late_system_as_notes(messages)
-            if e.status_code not in (400, 500) or noted == messages:
-                raise
-            messages = noted  # for the next attempts too
+        while True:
             check_cancelled()
-            response = client.chat.completions.create(messages=messages, **kwargs)
+            try:
+                response = client.chat.completions.create(messages=messages, **kwargs)
+                break
+            except APIStatusError as e:
+                # Refused as it is: ask again, and at the next attempts
+                # too, in a way this server may take.
+                noted = _late_system_as_notes(messages)
+                if e.status_code in (400, 500) and noted != messages:
+                    # vLLM and LM Studio refuse with a 400, llama.cpp with a 500.
+                    messages = noted
+                elif e.status_code in (400, 422) and "response_format" in kwargs:
+                    # DeepSeek's own API, for one, refuses the schema and
+                    # takes the older JSON mode. Refused too, that is
+                    # dropped: the prompt asks for JSON anyway. Without
+                    # this, every verdict of the judge failed there.
+                    if kwargs.pop("response_format") != _JSON_MODE:
+                        kwargs["response_format"] = _JSON_MODE
+                else:
+                    raise
         try:
             return _usable_content(first_choice(response))
         except UnusableOutput as e:

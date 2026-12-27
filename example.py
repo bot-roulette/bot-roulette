@@ -1,3 +1,10 @@
+"""Writes maya_chen_cv.pdf, a fictional CV to try `bot-roulette cv` with,
+into the current folder.
+
+Needs reportlab (pip install reportlab). Nothing else in the project does,
+so requirements.txt leaves it out.
+"""
+
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import letter

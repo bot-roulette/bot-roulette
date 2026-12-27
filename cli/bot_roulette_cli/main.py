@@ -23,11 +23,14 @@ from pydantic import ValidationError
 from bot_roulette import (
     ASSISTANT_OPENING_NUDGE,
     LLM,
+    MODEL_ERRORS,
     Assistant,
     Config,
     ImageModel,
     Persona,
     PersonaIdentity,
+    PersonaSpec,
+    UnusablePDF,
     assistant_scenario,
     build_dataset,
     build_persona_from_cv,
@@ -113,13 +116,33 @@ def app_config(home: Path) -> Config:
         raise SystemExit(str(e))
 
 
+def persona_spec(args) -> PersonaSpec:
+    """The persona whose config is on the command line. A wrong path (a
+    folder, or the core in place of its YAML) is explained in one line."""
+    path = Path(args.config)
+    if path.is_dir():
+        inside = next(path.glob("*.yaml"), None)
+        args.parser.error(
+            f"{path} is a folder: "
+            + (f"did you mean {inside}?" if inside else "give a persona's YAML file")
+        )
+    try:
+        return load_persona(path)
+    except (OSError, ValueError) as e:
+        args.parser.error(_in_one_line(e))
+
+
+def _in_one_line(error: Exception) -> str:
+    return " ".join(str(error).split()) or type(error).__name__
+
+
 # --- chat ------------------------------------------------------------------
 
 
 def _print_inner(name: str, answer) -> None:
     """--debug: the persona's state and thoughts, and the judge's redrafts."""
-    _print_safely(f'{name}: <state>{answer.state}</state>')
-    _print_safely(f'{name}: <thoughts>{answer.thoughts}</thoughts>')
+    print(f'{name}: <state>{answer.state}</state>')
+    print(f'{name}: <thoughts>{answer.thoughts}</thoughts>')
     if answer.regenerations:
         print(
             f'[judge: {answer.regenerations} draft(s) rejected'
@@ -133,12 +156,13 @@ def _print_inner(name: str, answer) -> None:
 
 
 def run_chat(args, home: Path) -> None:
+    spec = persona_spec(args)
     llm = make_llm()
 
     # PAIRED has no stored form: generate this session's entry story for
     # right now, exactly as the web app does.
     print("--- setting the scene… ---")
-    scenario_text = live_paired_scenario(llm, load_persona(args.config).core)
+    scenario_text = live_paired_scenario(llm, spec.core)
 
     persona = Persona(
         llm,
@@ -149,18 +173,35 @@ def run_chat(args, home: Path) -> None:
 
     print(f"--- Chatting with {persona.name} (type /quit to exit) ---\n")
 
+    unanswered = ""  # the last message, if the model failed to answer it
     while True:
         try:
             user_input = input("You: ").strip()
         except (KeyboardInterrupt, EOFError):
             print("\n--- Conversation ended ---")
             sys.exit(0)
+        user_input = user_input or unanswered
         if not user_input:
             continue
         if user_input.lower() in EXIT_COMMANDS:
             print("--- Conversation ended ---")
             break
-        answer = persona(user_input)
+        try:
+            answer = persona(user_input)
+        except KeyboardInterrupt:  # an answer can take a while
+            print("\n--- Conversation ended ---")
+            break
+        except Exception as e:
+            # A failed turn leaves no trace in the persona's memory, so
+            # the chat can go on. It used to end here, in a traceback,
+            # and with it everything said so far.
+            unanswered = user_input
+            print(
+                f"--- no reply: {_in_one_line(e)}\n"
+                "    press Enter to send it again, or type something else ---\n"
+            )
+            continue
+        unanswered = ""
         if args.debug:
             _print_inner(persona.name, answer)
         print(f'{persona.name}: {answer.reply}')
@@ -171,12 +212,13 @@ def run_chat(args, home: Path) -> None:
 
 
 def run_assist(args, home: Path) -> None:
+    spec = persona_spec(args)
     llm = make_llm()
 
     # Like a chat's entry story, the situation that makes the task the
     # persona's own is generated for right now.
     print("--- setting the scene… ---")
-    story = generate_task_story(llm, load_persona(args.config).core, args.task)
+    story = generate_task_story(llm, spec.core, args.task)
     persona = Persona(
         llm,
         config_path=args.config,
@@ -187,7 +229,7 @@ def run_assist(args, home: Path) -> None:
     # The persona's own model, behind nothing but a plain assistant prompt.
     assistant = Assistant(llm)
     if args.debug:
-        _print_safely(story)
+        print(story)
     print(f"--- {persona.name} opens an AI assistant (Ctrl+C to stop) ---\n")
 
     text = ASSISTANT_OPENING_NUDGE
@@ -197,12 +239,12 @@ def run_assist(args, home: Path) -> None:
             if args.debug:
                 _print_inner(persona.name, answer)
             if answer.reply:
-                _print_safely(f"{persona.name}: {answer.reply}\n")
+                print(f"{persona.name}: {answer.reply}\n")
             if answer.left:
                 print(f"--- {persona.name} closed the assistant ---")
                 return
             text = assistant(answer.reply)
-            _print_safely(f"Assistant: {text}\n")
+            print(f"Assistant: {text}\n")
     except KeyboardInterrupt:
         print("\n--- stopped ---")
         return
@@ -214,14 +256,17 @@ def run_assist(args, home: Path) -> None:
 
 def run_cv(args, home: Path) -> None:
     pdf_path = Path(args.pdf)
-    if not pdf_path.exists():
-        args.parser.error(f"pdf file not found: {pdf_path}")
+    if not pdf_path.is_file():
+        args.parser.error(f"no PDF file at {pdf_path}")
     config = app_config(home)
-    build_persona_from_cv(
-        make_llm(), pdf_path, root=home / "personas",
-        creation=config.creation, max_turns=args.max_turns,
-        image_model=make_image_model(),
-    )
+    try:
+        build_persona_from_cv(
+            make_llm(), pdf_path, root=home / "personas",
+            creation=config.creation, max_turns=args.max_turns,
+            image_model=make_image_model(),
+        )
+    except UnusablePDF as e:
+        args.parser.error(str(e))
 
 
 def run_random(args, home: Path) -> None:
@@ -246,12 +291,10 @@ def run_random(args, home: Path) -> None:
 
 
 def run_enrich(args, home: Path) -> None:
+    spec = persona_spec(args)
     config_path = Path(args.config)
-    if not config_path.exists():
-        args.parser.error(f"config not found: {config_path}")
     creation = app_config(home).creation
     llm = make_llm()
-    spec = load_persona(config_path)
     if args.rebuild:
         try:
             rebuild_from_notes(llm, config_path, creation=creation)
@@ -268,7 +311,10 @@ def run_enrich(args, home: Path) -> None:
             raise SystemExit(str(e))
     else:
         ok = calibrate_voice(llm, config_path, creation=creation)
-        if not ok:
+        # With no one to text, HOW YOU TEXT stays but the persona becomes
+        # chat-ready: done, not a failure.
+        made_ready = not spec.chat_ready and load_persona(config_path).chat_ready
+        if not (ok or made_ready):
             raise SystemExit(
                 "voice calibration did not rewrite HOW YOU TEXT "
                 "(no partners, chats too short, or empty rewrite)"
@@ -315,6 +361,10 @@ def run_dataset(args, home: Path) -> None:
         # Conversations are flushed as they finish, so an interrupted run
         # still leaves a usable (smaller) dataset behind.
         logger.warning(f"interrupted; partial dataset kept in {out_dir}")
+    except ValueError as e:
+        # No one to pair (the folders given are all the same person), or
+        # --out already holds a dataset.
+        args.parser.error(str(e))
     except Exception:
         logger.error(traceback.format_exc())
         raise
@@ -322,38 +372,41 @@ def run_dataset(args, home: Path) -> None:
     print(f"Evaluate it with:  bot-roulette evaluate {out_dir}")
 
 
-def _print_safely(text: str) -> None:
-    """Print text that may contain block-bar and emoji characters.
-
-    The report is written to disk as UTF-8, but stdout on Windows is
-    often cp1252 (and always is when the output is piped), where the
-    bars and ✅/⚠️ raise UnicodeEncodeError — losing the whole report
-    after minutes of LLM calls. Fall back to the console's encoding with
-    unmappable characters replaced.
-    """
-    try:
-        print(text)
-    except UnicodeEncodeError:
-        encoding = sys.stdout.encoding or "ascii"
-        print(text.encode(encoding, errors="replace").decode(encoding))
-
-
 def run_evaluate(args, home: Path) -> None:
     use_rubric = not args.no_rubric
-    evaluate_dataset(
-        args.dataset,
-        llm=make_llm() if use_rubric else None,
-        personas_dir=home / "personas",
-        use_rubric=use_rubric,
-    )
+    try:
+        evaluate_dataset(
+            args.dataset,
+            llm=make_llm() if use_rubric else None,
+            personas_dir=home / "personas",
+            use_rubric=use_rubric,
+        )
+    except ValueError as e:  # no dataset there, or one that can't be read
+        args.parser.error(str(e))
+    except KeyboardInterrupt:
+        logger.warning("interrupted; the scores so far are saved: run it again to go on")
+        raise
     dataset_dir = Path(args.dataset)
     print()
-    _print_safely((dataset_dir / "report.md").read_text(encoding="utf-8"))
+    print((dataset_dir / "report.md").read_text(encoding="utf-8"))
     print(f"Report saved: {dataset_dir / 'report.md'}")
     print(f"Scores saved: {dataset_dir / 'evaluation.json'}")
 
 
 # --- the command -----------------------------------------------------------
+
+
+def _at_least_one(text: str) -> int:
+    """The type of a count option. Zero and negative numbers are refused,
+    as config.yaml refuses them: `dataset --repeats 0` used to announce a
+    dataset it hadn't written."""
+    try:
+        number = int(text)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be a whole number from 1 up, not {text!r}")
+    return number
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -406,7 +459,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--turns",
-        type=int,
+        type=_at_least_one,
         default=ASSIST_TURNS,
         help=f"Most messages the persona sends (default: {ASSIST_TURNS}).",
     )
@@ -430,7 +483,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pdf", required=True, help="Path to the CV pdf file.")
     p.add_argument(
         "--max-turns",
-        type=int,
+        type=_at_least_one,
         default=None,
         help="Interviewer question budget (default: "
         "creation.interview_questions in config.yaml).",
@@ -461,7 +514,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--max-turns",
-        type=int,
+        type=_at_least_one,
         default=None,
         help="Interviewer question budget (default: "
         "creation.interview_questions in config.yaml).",
@@ -479,7 +532,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to an enriched persona YAML, e.g. "
         "personas/francesca_20260906_221217/francesca.yaml — or to a v0.1 "
         "root YAML (e.g. personas/francesca/francesca.yaml) to resume its "
-        "development, reusing its saved interview transcript.",
+        "development, going on with its interview from where it stopped.",
     )
     p.add_argument(
         "--rebuild",
@@ -502,19 +555,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--repeats",
-        type=int,
+        type=_at_least_one,
         default=1,
         help="Conversations per pair (default: 1).",
     )
     p.add_argument(
         "--turns",
-        type=int,
+        type=_at_least_one,
         default=DEFAULT_MAX_TURNS,
         help=f"Max turns per conversation (default: {DEFAULT_MAX_TURNS}).",
     )
     p.add_argument(
         "--out",
-        help="Output directory (default: datasets/<timestamp>).",
+        help="Output directory (default: datasets/<timestamp>); not one "
+        "that already holds a dataset.",
     )
     p.add_argument(
         "--no-judge",
@@ -527,32 +581,52 @@ def build_parser() -> argparse.ArgumentParser:
         "--seed",
         type=int,
         # Only the conversation MOMENTS are random: pairs are every
-        # unordered combination, and the opener alternates per repeat.
+        # unordered combination of different people, and the opener
+        # alternates per repeat.
         help="Seed for the random conversation moments.",
     )
 
     p = command(
         "evaluate", run_evaluate,
         help="Evaluate a conversation dataset.",
-        description="Evaluate the quality of a conversation dataset.",
+        description="Evaluate the quality of a conversation dataset. Each "
+        "score is saved as it comes: a run that was stopped goes on from "
+        "there when it is run again.",
     )
     p.add_argument("dataset", help="Dataset directory (see `bot-roulette dataset`).")
     p.add_argument(
         "--no-rubric",
         action="store_true",
-        help="Skip the LLM rubric pass; compute mechanical metrics only.",
+        help="Skip the LLM rubric pass; compute mechanical metrics only "
+        "(scores the dataset already has stay in the report).",
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
+    # Replies, names and reports can hold any character (emoji, 健二, the
+    # report's bars and ✅), but stdout on Windows is often cp1252, and
+    # always is when the output is piped. One it can't write is printed as
+    # "?": it used to end a chat with a UnicodeEncodeError, or lose a
+    # report after minutes of LLM calls.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     args = build_parser().parse_args(argv)
     home = home_dir()
     load_dotenv(home / ".env", override=True)
     # The library is quiet unless asked: its progress logs are this
     # tool's output.
     logger.enable("bot_roulette")
-    args.func(args, home)
+    try:
+        args.func(args, home)
+    except KeyboardInterrupt:
+        # One line, for this and for a model call that failed. Their
+        # tracebacks buried what the run had logged last, such as the
+        # command that resumes the persona it was creating.
+        print("\n--- stopped ---", file=sys.stderr)
+        raise SystemExit(130)
+    except MODEL_ERRORS as e:
+        raise SystemExit(f"the model call failed: {_in_one_line(e)}")
 
 
 if __name__ == "__main__":

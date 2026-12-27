@@ -12,7 +12,7 @@ from loguru import logger
 from ..chat.conversation import run_conversation
 from ..config import CreationConfig
 from ..llm.core import GENERATION_ATTEMPTS, LLM, complete
-from ..persona.spec import find_enriched_personas, load_persona
+from ..persona.spec import load_enriched_personas, load_persona
 
 
 # --- Stage 1: transcript analysis -------------------------------------
@@ -324,10 +324,9 @@ def _pick_voice_partners(new_config: Path, max_partners: int) -> list[Path]:
     new_dir = new_config.parent.resolve()
     spec = load_persona(new_config)
     others = []
-    for cfg in find_enriched_personas(new_dir.parent):
+    for cfg, other in load_enriched_personas(new_dir.parent):
         if cfg.parent.resolve() == new_dir:
             continue
-        other = load_persona(cfg)
         # A rebuild writes a sibling folder of the same person; don't
         # calibrate against another enrichment of the same root.
         if spec.parent != "none" and other.parent == spec.parent:
@@ -466,6 +465,34 @@ def calibrate_voice(llm: LLM, config_path: Path, *, creation: CreationConfig) ->
     return True
 
 
+def _calibrate_new_folder(llm: LLM, config_path: Path, *, creation: CreationConfig) -> None:
+    """Stage 3 for a folder just written: stranger chats -> replace HOW
+    YOU TEXT. The interview stub stays if there are no partners yet, or if
+    this pass fails or is stopped. However it goes, the last thing logged
+    is whether the persona can chat and, if not, what to run: a rebuild
+    whose calibration failed used to end without a word about it."""
+    try:
+        calibrate_voice(llm, config_path, creation=creation)
+    except Exception:
+        logger.exception(
+            "Voice calibration failed; keeping the interview HOW YOU TEXT stub"
+        )
+    except BaseException:  # stopped
+        _warn_not_calibrated(config_path)
+        raise
+    if load_persona(config_path).chat_ready:
+        logger.info(f"Persona ready: {config_path}")
+    else:
+        _warn_not_calibrated(config_path)
+
+
+def _warn_not_calibrated(config_path: Path) -> None:
+    logger.warning(
+        "Persona enriched but not chat-ready: voice calibration did not "
+        f"finish; retry it with bot-roulette enrich {config_path}"
+    )
+
+
 def enrich_persona(
     llm: LLM,
     config_path: Path,
@@ -477,9 +504,10 @@ def enrich_persona(
 
     Reads the persona from ``config_path`` (a YAML config), enriches its
     core with the field notes extracted from the transcript, and creates a
-    NEW folder ``<source>_<timestamp>/`` containing copies of all the
-    source persona's files plus the enriched core and field notes. The new
-    YAML config has ``parent`` set to the source persona's folder name.
+    NEW folder ``<source>_<timestamp>/`` with the enriched core, the field
+    notes and copies of the source persona's other files (except the ones
+    in _NOT_COPIED). The new YAML config has ``parent`` set to the source
+    persona's folder name.
 
     Then, if other enriched personas exist, pairs this one with them in
     the stranger scenario and replaces ``=== HOW YOU TEXT ===`` from those
@@ -515,10 +543,9 @@ def enrich_persona(
             shutil.copy2(f, new_dir / f.name)
 
     # Overwrite the core with the enriched version.
-    # The core filename is whatever the YAML's "core:" field says.
     cfg = yaml.safe_load(spec.config_path.read_text(encoding="utf-8"))
-    core_filename = cfg.get("core", f"{source_name}.md")
-    (new_dir / core_filename).write_text(enriched_core, encoding="utf-8")
+    cfg["core"] = _own_core_name(cfg)
+    (new_dir / cfg["core"]).write_text(enriched_core, encoding="utf-8")
 
     # Save field notes in the new folder
     notes_path = new_dir / f"field_notes_{timestamp}.md"
@@ -539,15 +566,7 @@ def enrich_persona(
 
     logger.info(f"Enriched persona saved to {new_dir}")
     _warn_if_thin(enriched_core)
-
-    # Stage 3: stranger chats -> replace HOW YOU TEXT. The interview
-    # stub stays if there are no partners yet, or if this pass fails.
-    try:
-        calibrate_voice(llm, new_config_path, creation=creation)
-    except Exception:
-        logger.exception(
-            "Voice calibration failed; keeping the interview HOW YOU TEXT stub"
-        )
+    _calibrate_new_folder(llm, new_config_path, creation=creation)
     return new_dir
 
 
@@ -555,7 +574,15 @@ _REQUIRED_FURNITURE = ("=== YOUR PEOPLE ===", "=== MEMORIES & STORIES ===")
 
 # Files of a source folder that stay behind when a new folder is made
 # from it (see enrich_persona); a portrait is copied along.
-_NOT_COPIED = ("interview_", "field_notes_", "appearance_")
+_NOT_COPIED = ("interview_", "unfinished_interview", "field_notes_", "appearance_")
+
+
+def _own_core_name(cfg: dict) -> str:
+    """The file name for the core of a new folder made from the persona
+    ``cfg`` describes. Only the name: a "core:" in another folder
+    (../shared/giulia.md) used to be written where it pointed, so the
+    enriched core replaced the source persona's own."""
+    return Path(cfg["core"]).name
 
 
 def _warn_if_thin(core: str) -> None:
@@ -608,8 +635,8 @@ def rebuild_from_notes(llm: LLM, config_path: Path, *, creation: CreationConfig)
             shutil.copy2(f, new_dir / f.name)
 
     cfg = yaml.safe_load(parent_config.read_text(encoding="utf-8"))
-    core_filename = cfg.get("core", f"{spec.parent}.md")
-    (new_dir / core_filename).write_text(enriched_core, encoding="utf-8")
+    cfg["core"] = _own_core_name(cfg)
+    (new_dir / cfg["core"]).write_text(enriched_core, encoding="utf-8")
     shutil.copy2(notes_path, new_dir / notes_path.name)
 
     cfg["parent"] = spec.parent
@@ -622,11 +649,5 @@ def rebuild_from_notes(llm: LLM, config_path: Path, *, creation: CreationConfig)
     )
     logger.info(f"Rebuilt persona saved to {new_dir}")
     _warn_if_thin(enriched_core)
-
-    try:
-        calibrate_voice(llm, new_config_path, creation=creation)
-    except Exception:
-        logger.exception(
-            "Voice calibration failed; keeping the interview HOW YOU TEXT stub"
-        )
+    _calibrate_new_folder(llm, new_config_path, creation=creation)
     return new_dir

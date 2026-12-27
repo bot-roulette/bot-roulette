@@ -115,6 +115,7 @@ def parse_response(response: str) -> tuple[str, str, str]:
        or the turn was written as a tool call, the reply is EMPTY: the
        thoughts are private and are never promoted to a message
        (Persona.__call__ retries instead).
+    4. A [LEAVE] written outside the <reply> block still closes the chat.
     """
     text = _FENCE_RE.sub("", response.strip()).strip()
 
@@ -126,13 +127,18 @@ def parse_response(response: str) -> tuple[str, str, str]:
     thoughts = extract(THOUGHTS_RE)
     reply = extract(REPLY_RE)
 
+    leftover = THOUGHTS_RE.sub("", STATE_RE.sub("", text))
     if not reply and not _DSML_OPEN_RE.search(text):
         # No <reply> block at all: whatever is outside the other blocks
         # is the reply (handles "state/thoughts then bare text"). Not
         # when the turn was written as a tool call: the thoughts may be
         # in it, and without the markup they'd read as part of the reply.
-        leftover = THOUGHTS_RE.sub("", STATE_RE.sub("", text))
         reply = _clean(leftover)
+    elif reply and not LEAVE_RE.search(reply) and LEAVE_RE.search(REPLY_RE.sub("", leftover)):
+        # "<reply>gotta go</reply> [LEAVE]": dropped with the rest of
+        # what is outside the block, the marker left a persona that had
+        # said goodbye still sitting in the chat.
+        reply += " [LEAVE]"
     # Still empty means the model emitted only state/thoughts, or a tool
     # call. Leave it empty: falling back to the thoughts would send the
     # inner monologue — which the other person must never see — as a chat

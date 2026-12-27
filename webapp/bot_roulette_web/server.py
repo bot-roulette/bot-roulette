@@ -6,7 +6,8 @@ Design:
   closes, the session is gone — unless CHAT_MEMORY_ALLOWED saved it
   after every turn (see chats.py). No database.
 - The client first fetches GET /personas to show the picker (id, name,
-  full core text for the preview, and whether there is a portrait,
+  full core text for the preview, whether they can chat yet, whether
+  their creation is "unfinished", and whether there is a portrait,
   served by GET /personas/{id}/portrait). Its FIRST WebSocket message then
   names the chosen persona: {"type": "start", "persona": id}.
 - Spectator mode: if the start message also has "persona_b", the two
@@ -30,11 +31,12 @@ Design:
       A fixed trait is a listed value or your own words ("settlement":
       "Bergamo"); an age in your own words is "37" or "40-45", 18 to 100.
     POST /personas/import-cv                  multipart PDF upload
-  Both run the full development pipeline (looks -> interview ->
+    POST /personas/{id}/resume                finish one that failed or was stopped
+  They run the full development pipeline (looks -> interview ->
   enrichment -> voice calibration, and a portrait when .env sets
-  IMAGE_MODEL) in a background thread; the client polls
-  GET /jobs/{job_id} until status is "done", "error" or
-  "cancelled". POST /jobs/{job_id}/cancel stops a job at its
+  IMAGE_MODEL), the last one from where it had got to, in a background
+  thread; the client polls GET /jobs/{job_id} until status is "done",
+  "error" or "cancelled". POST /jobs/{job_id}/cancel stops a job at its
   next model call. Only chat-ready personas (voice-calibrated, or
   created when there was no other persona to calibrate against) are
   offered for chatting; each session generates its own PAIRED entry story
@@ -58,6 +60,10 @@ Design:
   browser asks for it once in its own popup (the username is ignored)
   and then sends it by itself. Unset, the app is open to anyone who can
   reach it; it listens on 127.0.0.1 by default (see __main__.py).
+- Other websites are kept out, access code or not: a page of theirs open
+  in the same browser could otherwise open the chat WebSocket or post a
+  form here, even on 127.0.0.1 (see _from_own_page). A refused request
+  gets a 403, a refused WebSocket the "ended" message.
 - The start message also carries "local_time" (the client's naive local
   ISO timestamp): the persona's entry story is generated for the time of
   day the USER is living, since the server clock is UTC in production.
@@ -67,7 +73,12 @@ Design:
     {"type": "matched", "name": ...}          chat started
     {"type": "core", "name": ..., "text": ..., "scenario": ...}
                                               the "who is this?" panel
-  and, with chat memory on, a resumed chat's saved turns as
+  When watching, "matched" also has "mode" ("spectate" or "assist") and
+  "name_b", who the persona is texting; in assistant mode it has the
+  "task" too, and "core" a "scenario_name" for the panel's title
+  ("ASSISTANT"; it's PAIRED when left out). "typing" then has the "name"
+  of who is typing.
+  With chat memory on, a resumed chat's saved turns come next, as
     {"type": "replay", "who": "me"|"them", "text": ...}
     {"type": "replay", "who": "inner", "state": ..., "thoughts": ...}
   followed by {"type": "chat", "id": ..., "resumed": ..., "turn": ...}.
@@ -77,6 +88,9 @@ Design:
     {"type": "bubble", "text": ...}           one message bubble
     {"type": "done", "turn": ...}             reply complete
     {"type": "ended", "reason": ...}          session over
+  or, if the model failed to answer, {"type": "reply_failed", "reason":
+  ...}: the persona never got the message, which can be sent again. With
+  chat memory on, a reply is saved before it is sent.
 - Until it sends the next message, the client may rewrite the persona's
   last reply: {"type": "edit", "turn": ..., "state": ..., "thoughts":
   ..., "reply": ...}, where "turn" is the id from "done" (or "chat",
@@ -109,7 +123,6 @@ import asyncio
 import base64
 import hmac
 import os
-import tempfile
 import threading
 import time
 import uuid
@@ -119,7 +132,7 @@ from pathlib import Path
 from loguru import logger
 
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 
 from bot_roulette.chat import (
@@ -135,6 +148,8 @@ from bot_roulette.creation import (
     PersonaIdentity,
     build_persona_from_cv,
     build_random_persona,
+    calibrate_voice,
+    resume_development,
     validate_fixed_seed_traits,
 )
 from bot_roulette.llm import (
@@ -154,6 +169,7 @@ from bot_roulette.persona import (
     assistant_scenario,
     find_chat_ready_personas,
     find_enriched_personas,
+    find_unfinished_personas,
     generate_entry_story,
     generate_task_story,
     load_persona,
@@ -229,7 +245,8 @@ SPECTATE_MAX_TURNS = CONFIG.web.spectate_turns
 # How the AI assistant is named in assistant mode.
 ASSISTANT_NAME = "AI assistant"
 
-# The consistency judge on web replies (chats and spectator mode).
+# The consistency judge on the personas' replies in the web app: chats,
+# spectator mode and assistant mode.
 JUDGE_WEB_CHATS = CONFIG.web.judge
 
 # Out-of-band nudge that kicks off a spectated conversation: the first
@@ -298,6 +315,45 @@ async def require_access_code(request: Request, call_next):
         status_code=401,
         headers={"WWW-Authenticate": 'Basic realm="bot-roulette", charset="UTF-8"'},
     )
+
+
+OTHER_SITE = (
+    "refused: this request came from another website's page (if you opened "
+    "the app through a proxy, it must pass on the browser's Host header)"
+)
+
+
+def _from_own_page(headers) -> bool:
+    """False for a request sent by another website's page.
+
+    Browsers let any page open a WebSocket to any address, or post a
+    form to it, this machine included: a site open in another tab could
+    chat on the user's API key, read who a persona is and start a CV
+    import. They also say in Origin which site the page is from, which
+    must be the address the request was sent to: Host or, behind a proxy
+    that rewrites it, X-Forwarded-Host (a page can't set either). No
+    Origin, no page: a script on this machine, say, which needs no help
+    from a browser to reach the app.
+
+    A site that makes its own name resolve to this machine (DNS
+    rebinding) still gets through: only an access code stops that.
+    """
+    origin = headers.get("origin")
+    if origin is None:
+        return True
+    site = origin.partition("://")[2].lower()  # "" for "null", a page that hides its site
+    forwarded = headers.get("x-forwarded-host", "").partition(",")[0].strip()
+    return bool(site) and site in (headers.get("host", "").lower(), forwarded.lower())
+
+
+@app.middleware("http")
+async def refuse_other_sites(request: Request, call_next):
+    """Another website's page can't change anything here. Reading needs no
+    check: a browser doesn't hand a page the answers of another site. The
+    chat WebSocket is checked in chat_session."""
+    if request.method in ("GET", "HEAD", "OPTIONS") or _from_own_page(request.headers):
+        return await call_next(request)
+    return JSONResponse({"detail": OTHER_SITE}, status_code=403)
 
 
 def _entry_story(spec, when) -> str:
@@ -399,12 +455,33 @@ def _session_moment(first: dict) -> datetime:
 
 
 def find_listed_personas() -> list[Path]:
-    """Enriched personas shown in the picker (chat-ready or not).
+    """Personas shown in the picker: the enriched ones (chat-ready or
+    not) and the unfinished ones.
 
-    Delete still needs to see people waiting on voice calibration;
-    chat and spectate use ``find_chat_ready_personas``.
+    People waiting on voice calibration, or on the rest of their creation,
+    can be finished and deleted; chat and spectate use
+    ``find_chat_ready_personas``.
     """
-    return find_enriched_personas(home.PERSONAS_DIR)
+    return find_enriched_personas(home.PERSONAS_DIR) + find_unfinished()
+
+
+def find_unfinished() -> list[Path]:
+    """v0.1 roots whose creation failed or was stopped, on a server where
+    something can be done about them. The picker didn't show them, so
+    they could only be finished from the command line, and what was saved
+    of an imported CV could only be deleted by hand.
+
+    Not the one being created right now, which looks just the same: while
+    a job runs, only those that were unfinished when it started.
+    """
+    if not (GENERATION_ALLOWED or CANCELLATION_ALLOWED):
+        return []
+    with _JOBS_LOCK:
+        running = next((job for job in JOBS.values() if job["status"] == "running"), None)
+    roots = find_unfinished_personas(home.PERSONAS_DIR)
+    if running is None:
+        return roots
+    return [cfg for cfg in roots if cfg.parent.name in running["unfinished"]]
 
 
 def check_generation_allowed() -> None:
@@ -424,6 +501,7 @@ def check_cancellation_allowed() -> None:
 
 
 NOT_CONFIGURED = "no model is set up yet — open ⚙ settings in the picker"
+NOT_READY = "this persona isn't ready yet — finish creating them first, in the picker"
 
 
 def check_configured() -> None:
@@ -437,7 +515,8 @@ def check_configured() -> None:
 # Only ONE creation job may run at a time (don't stress the API); chatting
 # stays fully available while a job runs. POST /jobs/{id}/cancel stops a
 # job at its next model call (see llm.Cancelled); whatever it already
-# wrote stays on disk and can be resumed with `bot-roulette enrich`.
+# wrote stays on disk, and POST /personas/{id}/resume (or `bot-roulette
+# enrich`) goes on from there.
 
 JOBS: dict[str, dict] = {}
 _JOBS_LOCK = threading.Lock()
@@ -462,7 +541,9 @@ def _prune_finished_jobs() -> None:
         JOBS.pop(jid, None)
 
 
-def _start_job(kind: str, fn) -> str:
+def _start_job(kind: str, fn, resuming: str = "") -> str:
+    """Run ``fn`` as the one creation job. ``resuming`` is the unfinished
+    persona it goes on with, if any."""
     with _JOBS_LOCK:
         # Check running jobs inline: a helper that also takes _JOBS_LOCK
         # would deadlock (threading.Lock is not re-entrant).
@@ -479,6 +560,10 @@ def _start_job(kind: str, fn) -> str:
             "started": time.time(),
             "log": [],
             "cancel": threading.Event(),  # set by POST /jobs/{id}/cancel
+            # Those there before this job's own (see find_unfinished).
+            "unfinished": {
+                cfg.parent.name for cfg in find_unfinished_personas(home.PERSONAS_DIR)
+            } - {resuming},
         }
 
     def run():
@@ -500,11 +585,11 @@ def _start_job(kind: str, fn) -> str:
                     status="done", persona=config_path.parent.name,
                     ended=time.time(),
                 )
-            # Keep the log with the persona for post-mortem reading.
+            # Keep the log with the persona for post-mortem reading. Added
+            # to the one of its creation, when only its voice was missing.
             try:
-                (config_path.parent / "generation_log.txt").write_text(
-                    "\n".join(log) + "\n", encoding="utf-8"
-                )
+                with (config_path.parent / "generation_log.txt").open("a", encoding="utf-8") as f:
+                    f.write("\n".join(log) + "\n")
             except OSError:
                 pass
         except Cancelled:
@@ -542,24 +627,28 @@ async def index():
 
 @app.get("/personas")
 async def list_personas():
-    """Enriched personas for the picker: id (folder name), display name,
+    """The personas for the picker: id (folder name), display name,
     core preview, whether it is chat-ready (required before chatting),
     whether its voice was calibrated (a chat-ready persona may have
-    had no one to calibrate against), and whether it has a portrait."""
+    had no one to calibrate against), whether it has a portrait, and
+    whether its creation stopped before the enrichment ("unfinished":
+    the core is still the v0.1 one)."""
     personas = []
     for cfg in sorted(find_listed_personas()):
         try:
             spec = load_persona(cfg)
         except Exception:
             continue
+        unfinished = spec.parent == "none"
         personas.append(
             {
                 "id": cfg.parent.name,
                 "name": spec.name,
                 "core": spec.core,
-                "chat_ready": spec.chat_ready,
+                "chat_ready": spec.chat_ready and not unfinished,
                 "voice_calibrated": spec.voice_calibrated,
                 "portrait": spec.portrait is not None,
+                "unfinished": unfinished,
             }
         )
     personas.sort(key=lambda p: p["name"].lower())
@@ -581,7 +670,10 @@ async def persona_portrait(persona_id: str):
     # Looked up among the listed personas, like delete: the id never
     # becomes a path of its own.
     cfg = {c.parent.name: c for c in find_listed_personas()}.get(persona_id)
-    portrait = load_persona(cfg).portrait if cfg is not None else None
+    try:
+        portrait = load_persona(cfg).portrait if cfg is not None else None
+    except Exception:  # a creation job is writing it right now
+        portrait = None
     if portrait is None:
         raise HTTPException(status_code=404, detail="no portrait")
     return FileResponse(portrait, media_type=_PORTRAIT_TYPES[portrait.suffix])
@@ -689,47 +781,59 @@ async def import_cv(pdf: UploadFile = File(...)):
             status_code=415,
             detail="upload must be a PDF (missing %PDF- header)",
         )
-    tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
-    tmp.write(data)
-    tmp.close()
+    # The content, never a copy in a temporary file: it stayed there for
+    # the whole creation, and for good if the server stopped meanwhile.
     image_model = make_image_model()
-
-    def run():
-        try:
-            return build_persona_from_cv(
-                llm, tmp.name, root=home.PERSONAS_DIR, creation=CONFIG.creation,
-                image_model=image_model,
-            )
-        finally:
-            try:
-                os.unlink(tmp.name)
-            except OSError:
-                pass
-
-    try:
-        job_id = _start_job("import-cv", run)
-    except Exception:
-        # If another creation job won the race, `run` is never started and
-        # therefore cannot execute its cleanup block.
-        try:
-            os.unlink(tmp.name)
-        except OSError:
-            pass
-        raise
+    job_id = _start_job(
+        "import-cv",
+        lambda: build_persona_from_cv(
+            llm, data, root=home.PERSONAS_DIR, creation=CONFIG.creation,
+            image_model=image_model,
+        ),
+    )
     return {"job": job_id}
+
+
+@app.post("/personas/{persona_id}/resume")
+async def resume_persona(persona_id: str):
+    """Finish a persona whose creation failed or was stopped (background
+    job). An unfinished one goes on from what was saved, the interview
+    included; one that only waits on its voice is calibrated."""
+    check_generation_allowed()
+    check_configured()
+    config = {cfg.parent.name: cfg for cfg in find_listed_personas()}.get(persona_id)
+    if config is None:
+        raise HTTPException(status_code=404, detail="unknown persona")
+    if config in find_chat_ready_personas(home.PERSONAS_DIR):
+        raise HTTPException(status_code=409, detail="this persona is already finished")
+
+    if config in find_unfinished():
+        image_model = make_image_model()
+
+        def run():
+            return resume_development(
+                llm, config, creation=CONFIG.creation, image_model=image_model
+            )
+    else:
+        def run():
+            calibrate_voice(llm, config, creation=CONFIG.creation)
+            return config
+
+    return {"job": _start_job("resume", run, persona_id)}
 
 
 @app.delete("/personas/{persona_id}")
 async def delete_persona(persona_id: str):
     """Permanently delete a persona folder (the developed persona and its
-    root v0.1 parent, if present) and its saved chats."""
+    root v0.1 parent, if present, or an unfinished root) and its saved
+    chats."""
     check_cancellation_allowed()
 
     import shutil
 
-    # persona_id is the folder name of an enriched persona (voice-
-    # calibrated or still waiting). Resolve it against that set so
-    # callers can't delete arbitrary folders on disk.
+    # persona_id is the folder name of a listed persona (enriched, voice-
+    # calibrated or still waiting, or unfinished). Resolve it against
+    # that set so callers can't delete arbitrary folders on disk.
     candidates = {cfg.parent.name: cfg for cfg in find_listed_personas()}
     cfg = candidates.get(persona_id)
     if cfg is None:
@@ -1011,6 +1115,10 @@ async def chat_session(ws: WebSocket):
         )
         await ws.close()
         return
+    if not _from_own_page(ws.headers):
+        await ws.send_json({"type": "ended", "reason": OTHER_SITE})
+        await ws.close()
+        return
 
     # The first message starts the session: {"type": "start", ...}. Short
     # timeout so idle sockets don't linger.
@@ -1032,10 +1140,7 @@ async def chat_session(ws: WebSocket):
         await ws.close()
         return
     if wanted not in ready:
-        await ws.send_json({
-            "type": "ended",
-            "reason": "persona is not ready yet (voice calibration pending)",
-        })
+        await ws.send_json({"type": "ended", "reason": NOT_READY})
         await ws.close()
         return
     config_path = ready[wanted]
@@ -1049,10 +1154,7 @@ async def chat_session(ws: WebSocket):
             await ws.close()
             return
         if wanted_b not in ready:
-            await ws.send_json({
-                "type": "ended",
-                "reason": "persona is not ready yet (voice calibration pending)",
-            })
+            await ws.send_json({"type": "ended", "reason": NOT_READY})
             await ws.close()
             return
         if not is_configured():
@@ -1210,9 +1312,22 @@ async def chat_session(ws: WebSocket):
         sum(1 for m in saved["messages"] if m["role"] == "user") if saved else 0
     )
 
-    def save(ended: bool = False) -> None:
-        """Persist the chat (a no-op without chat memory)."""
+    stored = saved is not None  # the chat has a file, until someone deletes it
+
+    def deleted() -> bool:
+        """True once this chat, or its persona, was deleted while it was
+        open here: from the picker behind it, or from another tab."""
         if not (CHAT_MEMORY_ALLOWED and chat_id):
+            return False
+        from . import chats
+
+        return not config_path.exists() or (stored and not chats.exists(wanted, chat_id))
+
+    def save(ended: bool = False) -> None:
+        """Persist the chat. A no-op without chat memory, and for a chat
+        that was deleted: saving it again brought it back."""
+        nonlocal stored
+        if not (CHAT_MEMORY_ALLOWED and chat_id) or deleted():
             return
         try:
             from . import chats
@@ -1221,13 +1336,24 @@ async def chat_session(ws: WebSocket):
                 wanted, chat_id, persona.history,
                 entry_story=entry_story, ended=ended,
             )
+            stored = True
         except Exception:
             logger.exception("failed to save chat")
 
-    async def deliver(answer) -> bool:
-        """Send a new reply — to a message, or regenerated — and persist
-        the chat. Returns True if the persona left (the session is over)."""
+    async def deliver(answer, *, replaces: bool = False) -> bool:
+        """Persist the chat and send a new reply — to a message, or
+        regenerated (``replaces`` the last one). Returns True if the
+        persona left (the session is over)."""
         nonlocal reply_no
+        # Saved first, and after every turn, so that the chat can be
+        # resumed whatever happens next. Saved after it was sent, a tab
+        # closed (or a phone locked) while the persona was typing lost the
+        # whole exchange: the reply, already paid for, and the message.
+        save(ended=answer.left)
+        if replaces:
+            # The client drops the replaced reply; the new one follows as
+            # usual (inner, bubbles, done).
+            await ws.send_json({"type": "regenerated", "turn": reply_no})
         reply_no += 1
         # Inner monologue, shown out-of-band in the client.
         await ws.send_json(
@@ -1237,14 +1363,10 @@ async def chat_session(ws: WebSocket):
         for bubble in bubbles:
             await ws.send_json({"type": "bubble", "text": bubble})
         if answer.left:
-            save(ended=True)
             await ws.send_json(
                 {"type": "ended", "reason": f"{persona.spec.name} left the chat"}
             )
             return True
-        # Persist after every completed turn: the chat is resumable
-        # even if the server restarts or the tab just closes.
-        save()
         await ws.send_json({"type": "done", "turn": reply_no})
         return False
 
@@ -1253,6 +1375,9 @@ async def chat_session(ws: WebSocket):
             data = await ws.receive_json()
             if not isinstance(data, dict):
                 continue
+            if deleted():
+                await ws.send_json({"type": "ended", "reason": "this chat was deleted"})
+                break
             if data.get("type") == "edit":
                 if await _edit_last_reply(ws, persona, data, reply_no):
                     # Saved at once: a resume must bring back what the
@@ -1286,10 +1411,7 @@ async def chat_session(ws: WebSocket):
                         "reason": "generation failed, so the previous reply was kept",
                     })
                     continue
-                # The client drops the replaced reply; the new one follows
-                # as usual (inner, bubbles, done).
-                await ws.send_json({"type": "regenerated", "turn": reply_no})
-                if await deliver(answer):
+                if await deliver(answer, replaces=True):
                     break
                 continue
             if data.get("type") != "message":
@@ -1299,8 +1421,7 @@ async def chat_session(ws: WebSocket):
                 continue
             text = text[:MAX_MESSAGE_CHARS]
 
-            messages_used += 1
-            if messages_used > MAX_MESSAGES_PER_SESSION:
+            if messages_used >= MAX_MESSAGES_PER_SESSION:
                 save(ended=True)
                 await ws.send_json(
                     {"type": "ended", "reason": "session limit reached"}
@@ -1315,11 +1436,15 @@ async def chat_session(ws: WebSocket):
                 # The real cause is logged server-side for debugging; the
                 # user-facing reason is honest but generic so it doesn't
                 # leak implementation details or break the persona fiction.
+                # The chat goes on, as after a failed regeneration: the
+                # persona remembers nothing of a turn that failed, so the
+                # message can simply be sent again (and isn't counted).
                 logger.exception("persona reply failed")
                 await ws.send_json(
-                    {"type": "ended", "reason": "something went wrong on our end"}
+                    {"type": "reply_failed", "reason": "something went wrong on our end"}
                 )
-                break
+                continue
+            messages_used += 1
             if await deliver(answer):
                 break
     except (WebSocketDisconnect, RuntimeError):

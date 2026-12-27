@@ -25,10 +25,13 @@ end to it).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import statistics
-from dataclasses import dataclass, field
+import unicodedata
+from collections import Counter
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from loguru import logger
@@ -134,37 +137,34 @@ from ..chat.parsing import STRAY_TAGS_RE as _TAG_LEAK_RE
 
 _MARKER_LEAK_RE = re.compile(r"\[\s*(?:next|leave)\s*\]", re.IGNORECASE)
 
-# Decoding artifacts: characters outside Latin/punctuation/symbol ranges,
-# i.e. CJK, Cyrillic, Arabic, Devanagari... A Chinese-trained model under
-# multilingual pressure occasionally drops a token from its dominant
-# script mid-sentence ("sono già功能性 sveglia"). This is a HARDER
-# immersion break than anything judge.py looks for — no human types that
-# — and it is invisible to the tag/marker checks, so it gets its own
-# counter. Latin-1/Latin Extended (accents), general punctuation,
-# currency symbols and emoji are all legitimate and excluded — including
-# the emoji that live in older symbol blocks (™ ⌛ ⏰ ▶ ⭐ ⬆ ①), which
-# are not a script and must not count as artifacts.
-_SCRIPT_ARTIFACT_RE = re.compile(
-    r"[^"
-    r"\u0000-\u024f"      # ASCII + Latin-1 + Latin Extended-A/B
-    r"\u0250-\u02af"      # IPA extensions (rare but harmless)
-    r"\u0300-\u036f"      # combining diacritics
-    r"\u2000-\u206f"      # general punctuation (curly quotes, dashes, …)
-    r"\u20a0-\u20bf"      # currency symbols
-    r"\u20e3"             # combining enclosing keycap (1️⃣)
-    r"\u2100-\u218f"      # letterlike symbols, number forms (™, ℹ, ½)
-    r"\u2190-\u21ff"      # arrows
-    r"\u2300-\u23ff"      # misc technical (⌚, ⌛, ⏰, ⏩)
-    r"\u2460-\u24ff"      # enclosed alphanumerics (①, Ⓜ)
-    r"\u2500-\u25ff"      # box drawing, geometric shapes (▶, ◀, ■)
-    r"\u2600-\u27bf"      # dingbats / misc symbols (emoji-ish)
-    r"\u2900-\u297f"      # supplemental arrows (⤴, ⤵)
-    r"\u2b00-\u2bff"      # misc symbols and arrows (⭐, ⬆, ⭕)
+# Decoding artifacts: a Chinese-trained model under multilingual
+# pressure occasionally drops a token from its dominant script
+# mid-sentence ("sono già功能性 sveglia"). This is a HARDER immersion
+# break than anything judge.py looks for — no human types that — and it
+# is invisible to the tag/marker checks, so it gets its own counter: the
+# messages with a script MIXED IN that isn't their writer's own (see
+# _has_script_artifact). It used to count every character that isn't
+# Latin, so all that two Japanese or Russian personas wrote was an
+# "artifact", and Vietnamese with its accents (ạ, ế) too.
+#
+# These characters fit a text in any script. The symbols include the
+# emoji that live in older blocks (™ ⌛ ⏰ ▶ ⭐ ⬆ ①).
+_ANY_TEXT_RE = re.compile(
+    r"["
+    r"\u0000-\u036f"      # ASCII, Latin and its accents, IPA, combining marks
+    r"\u0964\u0965"       # the danda, the full stop of most Indian scripts
+    r"\u2000-\u2bff"      # punctuation, currency, arrows, math, symbols
     r"\u3030\u303d\u3297\u3299"  # the only emoji in CJK blocks (〰 〽 ㊗ ㊙)
     r"\U0001f000-\U0001faff"  # emoji planes
-    r"\ufe0f\u200d"       # variation selector + ZWJ (emoji sequences)
+    r"\ufe0f"             # variation selector (emoji sequences)
     r"\U000e0020-\U000e007f"  # tag characters (subdivision flags)
     r"]"
+)
+# Chinese, Japanese and Korean, with their punctuation and wide forms, as
+# ONE script: Japanese alone mixes three.
+_EAST_ASIAN_RE = re.compile(
+    r"[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff"
+    r"\ufe30-\ufe4f\uff00-\uffef\U00020000-\U0003ffff]"
 )
 
 # Immediate self-repetition inside ONE turn: the same 4-word sequence
@@ -201,6 +201,13 @@ def _format_prompt() -> str:
     )
 
 
+def _profile(personas_dir: Path, persona_id: str) -> str:
+    config = next((personas_dir / persona_id).glob("*.yaml"), None)
+    if config is None:
+        raise FileNotFoundError(f"no persona in {personas_dir / persona_id}")
+    return load_persona(config).core
+
+
 def score_conversation(llm: LLM, conv: Conversation, *, personas_dir: str | Path) -> Rubric:
     """Run the rubric pass on one conversation. The two profiles are read
     from ``personas_dir`` (the folder the dataset's personas live in).
@@ -211,12 +218,7 @@ def score_conversation(llm: LLM, conv: Conversation, *, personas_dir: str | Path
     """
     root = Path(personas_dir)
     try:
-        core_a = load_persona(
-            next((root / conv.persona_a).glob("*.yaml"))
-        ).core
-        core_b = load_persona(
-            next((root / conv.persona_b).glob("*.yaml"))
-        ).core
+        core_a, core_b = _profile(root, conv.persona_a), _profile(root, conv.persona_b)
     except Exception as e:
         # The profiles are the whole point of the distinctiveness and
         # consistency checks; scoring without them would be noise.
@@ -286,8 +288,38 @@ def _has_repeated_ngram(text: str) -> bool:
         gram = tuple(words[i : i + _DUP_NGRAM])
         if gram in seen:
             return True
-        seen.add(gram)
+        # One word over and over is how people laugh or insist ("ahah
+        # ahah ahah ahah ahah", "no no no no no"), not a decoding loop.
+        if len(set(gram)) > 1:
+            seen.add(gram)
     return False
+
+
+def _script(char: str) -> str:
+    """The script ``char`` is written in ("LATIN", "CYRILLIC", "EAST
+    ASIAN"...), or "" if it fits any text."""
+    if _ANY_TEXT_RE.match(char):
+        return "LATIN" if char.isalpha() else ""
+    if _EAST_ASIAN_RE.match(char):
+        return "EAST ASIAN"
+    # The first word of its Unicode name: "CYRILLIC SMALL LETTER A", but
+    # also "ARABIC-INDIC DIGIT ONE" and "EXTENDED ARABIC-INDIC DIGIT ONE".
+    name = unicodedata.name(char, "UNKNOWN").removeprefix("EXTENDED ")
+    return re.split("[ -]", name)[0]
+
+
+def _scripts(text: str) -> Counter[str]:
+    """How many characters of each script ``text`` has."""
+    return Counter(script for script in map(_script, text) if script)
+
+
+def _has_script_artifact(bubble: str, own_script: str) -> bool:
+    """True if ``bubble`` mixes in a script that isn't its writer's
+    (``own_script``). Latin words turn up in any language, and a message
+    wholly in one script is just written in it: a persona may open in
+    Japanese and go on in English."""
+    scripts = _scripts(bubble)
+    return len(scripts) > 1 and bool(scripts.keys() - {"LATIN", own_script})
 
 
 def conversation_metrics(conv: Conversation) -> dict:
@@ -299,7 +331,14 @@ def conversation_metrics(conv: Conversation) -> dict:
         per_speaker[t.who] = per_speaker.get(t.who, 0) + 1
     tag_leaks = sum(1 for b in bubbles if _TAG_LEAK_RE.search(b))
     marker_leaks = sum(1 for b in bubbles if _MARKER_LEAK_RE.search(b))
-    script_artifacts = sum(1 for b in bubbles if _SCRIPT_ARTIFACT_RE.search(b))
+    own_script = {}
+    for who in per_speaker:
+        scripts = _scripts("".join(t.text for t in conv.turns if t.who == who))
+        own_script[who] = max(scripts, key=scripts.get, default="LATIN")
+    script_artifacts = sum(
+        1 for t in conv.turns for b in t.bubbles
+        if _has_script_artifact(b, own_script[t.who])
+    )
     repeated_turns = sum(
         1 for t in conv.turns if _has_repeated_ngram(t.text)
     )
@@ -322,10 +361,12 @@ def conversation_metrics(conv: Conversation) -> dict:
         #   only ones the reader should worry about.
         "regenerations": sum(t.regenerations for t in conv.turns),
         "judge_final_fail": sum(1 for t in conv.turns if not t.judge_passed),
-        # Turns the judge never saw (datasets built with --no-judge).
+        # Turns the judge never saw (datasets built with --no-judge), or
+        # gave no verdict on: judge_errors then says why.
         # Reported explicitly so a run with no judging is never mistaken
         # for a run where every turn passed.
         "unjudged_turns": sum(1 for t in conv.turns if not t.judged),
+        "judge_errors": sorted({t.judge_error for t in conv.turns if t.judge_error}),
         "violations": sorted(
             {t.judge_violation for t in conv.turns if t.judge_violation}
         ),
@@ -368,10 +409,12 @@ def _bar(value: float) -> str:
     return "█" * filled + "·" * (5 - filled)
 
 
-def build_report(results: list[dict], dataset_dir: Path) -> str:
-    """Markdown report: aggregates first, then one block per conversation."""
+def build_report(results: list[dict], dataset_dir: Path, *, scored_by: str = "") -> str:
+    """Markdown report: aggregates first, then one block per conversation.
+    ``scored_by`` is the model the rubric scores come from."""
     metrics = [r["metrics"] for r in results]
     rubrics = [r["rubric"] for r in results if r["rubric"].ok]
+    writers = sorted({r["conversation"].model or "not recorded" for r in results})
     lines = [
         "# Conversation quality report",
         "",
@@ -382,6 +425,9 @@ def build_report(results: list[dict], dataset_dir: Path) -> str:
             if len(rubrics) != len(results)
             else ""
         ),
+        # Scores of two models can only be compared if it's clear whose they are.
+        f"- written by: {', '.join(writers)}",
+        *([f"- scored by: {scored_by or 'not recorded'}"] if rubrics else []),
         "",
         "## Rubric (mean across conversations)",
         "",
@@ -419,6 +465,7 @@ def build_report(results: list[dict], dataset_dir: Path) -> str:
     artifacts = sum(m["script_artifacts"] for m in metrics)
     repeats = sum(m["repeated_ngram_turns"] for m in metrics)
     total_turns = sum(m["turns"] for m in metrics)
+    unchecked = sum(m["unjudged_turns"] for m in metrics if m["judge_errors"])
     lines += [
         "",
         (
@@ -433,6 +480,12 @@ def build_report(results: list[dict], dataset_dir: Path) -> str:
             else "⚠️ model decoding artifacts: "
                  f"{artifacts} bubble(s) with foreign-script characters, "
                  f"{repeats}/{total_turns} turn(s) with a repeated phrase"
+        ),
+        *(
+            [f"⚠️ the judge gave no verdict on {unchecked}/{total_turns} turn(s): "
+             "those replies went out unchecked"]
+            if unchecked
+            else []
         ),
         "",
         "## Conversations",
@@ -450,7 +503,13 @@ def build_report(results: list[dict], dataset_dir: Path) -> str:
             f"{m['bubbles']} bubbles, ~{m['mean_bubble_chars']} chars each, "
             f"ended: {m['ended']}",
         ]
-        if m["unjudged_turns"]:
+        if m["judge_errors"]:
+            reason = " ".join(m["judge_errors"][0].split())[:200]
+            lines.append(
+                f"- ⚠️ judge: no verdict on {m['unjudged_turns']} of "
+                f"{m['turns']} turn(s): {reason}"
+            )
+        elif m["unjudged_turns"]:
             # Say it plainly: a conversation with no judge data must not
             # read like one that passed every check.
             lines.append(
@@ -495,6 +554,62 @@ def build_report(results: list[dict], dataset_dir: Path) -> str:
     return "\n".join(lines)
 
 
+# The scores so far, in the layout of evaluation.json: saved after every
+# conversation, since each one is a paid call, and deleted once all are
+# in. A file of its own, so that a run cut short never takes the place of
+# an earlier evaluation that was finished.
+_UNFINISHED_EVALUATION = "unfinished_evaluation.json"
+
+
+def _payload(results: list[dict], dataset_dir: Path, scored_by: str) -> dict:
+    """What evaluation.json holds."""
+    return {
+        "dataset": str(dataset_dir),
+        "scored_by": scored_by,
+        "aggregate_metrics": _aggregate([r["metrics"] for r in results]),
+        "conversations": [
+            {
+                "id": r["conversation"].id,
+                "persona_a": r["conversation"].persona_a,
+                "persona_b": r["conversation"].persona_b,
+                "written_by": r["conversation"].model,
+                "metrics": r["metrics"],
+                "rubric": asdict(r["rubric"]),
+            }
+            for r in results
+        ],
+    }
+
+
+def _saved_scores(path: Path) -> tuple[str, dict[str, Rubric]]:
+    """The model that scored an evaluation file and its scores, by
+    conversation id; none if there is no such file, or it can't be read."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        scores = {
+            c["id"]: Rubric(**c["rubric"]) for c in data["conversations"] if c["rubric"]["ok"]
+        }
+        return str(data.get("scored_by", "")), scores
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return "", {}
+
+
+def _save_scores(results: list[dict], dataset_dir: Path, scored_by: str) -> None:
+    """Save the scores so far, in one step (written aside, then renamed):
+    a run killed while saving must not lose the ones it already had."""
+    unfinished = dataset_dir / _UNFINISHED_EVALUATION
+    try:
+        draft = unfinished.with_suffix(".tmp")
+        draft.write_text(
+            json.dumps(_payload(results, dataset_dir, scored_by), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        draft.replace(unfinished)
+    except OSError as e:
+        # Not worth stopping for: the next score saves them all again.
+        logger.warning(f"Couldn't save the scores so far ({e})")
+
+
 def evaluate_dataset(
     dataset_dir: str | Path,
     *,
@@ -506,7 +621,13 @@ def evaluate_dataset(
 
     The rubric pass (``use_rubric``) needs ``llm`` and ``personas_dir``,
     the folder the dataset's personas live in; the mechanical metrics
-    need neither."""
+    need neither.
+
+    Every score is saved as soon as it is in. After a run that was
+    stopped, or that couldn't score some conversations, the next one with
+    the same model asks only for the missing scores; once they are all
+    there, it scores everything afresh. Without the rubric pass, scores
+    the dataset already has stay in the report."""
     dataset_dir = Path(dataset_dir)
     conversations = load_dataset(dataset_dir)
     if not conversations:
@@ -514,48 +635,69 @@ def evaluate_dataset(
     if use_rubric and (llm is None or personas_dir is None):
         raise ValueError("the rubric pass needs llm and personas_dir")
 
-    results = []
-    for i, conv in enumerate(conversations, 1):
-        logger.info(f"[{i}/{len(conversations)}] evaluating {conv.id}")
-        rubric = (
-            score_conversation(llm, conv, personas_dir=personas_dir)
-            if use_rubric
-            else Rubric(ok=False, error="not requested")
-        )
-        results.append(
-            {
-                "conversation": conv,
-                "metrics": conversation_metrics(conv),
-                "rubric": rubric,
-            }
-        )
+    unfinished = dataset_dir / _UNFINISHED_EVALUATION
+    if use_rubric:
+        scored_by = llm.resolve_model()
+        saved_by, scores = _saved_scores(unfinished)
+        if all(conv.id in scores for conv in conversations):
+            scores = {}  # what a finished run couldn't delete
+        elif scores and saved_by != scored_by:
+            # Said before the first new score replaces them.
+            logger.warning(
+                f"starting over: the {len(scores)} score(s) of an unfinished "
+                f"evaluation are {saved_by}'s, and can't be averaged with {scored_by}'s"
+            )
+            scores = {}
+        elif scores:
+            logger.info(
+                f"going on with an unfinished evaluation: {len(scores)} of "
+                f"{len(conversations)} conversation(s) already scored"
+            )
+    else:
+        scored_by, scores = _saved_scores(dataset_dir / "evaluation.json")
+        if not scores:
+            scored_by, scores = _saved_scores(unfinished)
 
-    report = build_report(results, dataset_dir)
+    missing = Rubric(ok=False, error="not scored yet" if use_rubric else "not requested")
+    results = [
+        {
+            "conversation": conv,
+            "metrics": conversation_metrics(conv),
+            "rubric": scores.get(conv.id, missing),
+        }
+        for conv in conversations
+    ]
+    if use_rubric:
+        for i, result in enumerate(results, 1):
+            if result["rubric"].ok:
+                continue
+            conv = result["conversation"]
+            logger.info(f"[{i}/{len(results)}] evaluating {conv.id}")
+            result["rubric"] = score_conversation(llm, conv, personas_dir=personas_dir)
+            if result["rubric"].ok:
+                _save_scores(results, dataset_dir, scored_by)
+        unscored = sum(1 for r in results if not r["rubric"].ok)
+        if unscored:
+            logger.warning(
+                f"{unscored} conversation(s) couldn't be scored: run it again "
+                "to ask only for those"
+            )
+        if unscored == len(results):
+            # Not one new score (a wrong key, no credit left): those of an
+            # earlier evaluation stay.
+            scored_by, scores = _saved_scores(dataset_dir / "evaluation.json")
+            for result in results:
+                result["rubric"] = scores.get(result["conversation"].id, result["rubric"])
+
+    report = build_report(results, dataset_dir, scored_by=scored_by)
     (dataset_dir / "report.md").write_text(report, encoding="utf-8")
-    payload = {
-        "dataset": str(dataset_dir),
-        "aggregate_metrics": _aggregate([r["metrics"] for r in results]),
-        "conversations": [
-            {
-                "id": r["conversation"].id,
-                "persona_a": r["conversation"].persona_a,
-                "persona_b": r["conversation"].persona_b,
-                "metrics": r["metrics"],
-                "rubric": {
-                    "ok": r["rubric"].ok,
-                    "scores": r["rubric"].scores,
-                    "evidence": r["rubric"].evidence,
-                    "verdict": r["rubric"].verdict,
-                    "summary": r["rubric"].summary,
-                    "error": r["rubric"].error,
-                },
-            }
-            for r in results
-        ],
-    }
+    payload = _payload(results, dataset_dir, scored_by)
     (dataset_dir / "evaluation.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    if use_rubric and not unscored:
+        with contextlib.suppress(OSError):  # a leftover does no harm
+            unfinished.unlink()
     logger.info(
         f"report: {dataset_dir / 'report.md'} | "
         f"json: {dataset_dir / 'evaluation.json'}"

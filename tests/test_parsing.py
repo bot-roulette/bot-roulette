@@ -27,6 +27,10 @@ from bot_roulette.chat.parsing import (
             "<state>s</state><thoughts>t</thoughts><reply><bubble>ciao</bubble><bubble>come va</bubble></reply>",
             ("s", "t", "ciao come va"),
         ),
+        # The leave button, tapped after the reply's closing tag...
+        ("<state>s</state><thoughts>t</thoughts><reply>gotta go</reply>\n[LEAVE]", ("s", "t", "gotta go [LEAVE]")),
+        # ...but not one the persona only thinks of.
+        ("<state>s</state><thoughts>[LEAVE]? not yet</thoughts><reply>ok</reply>", ("s", "[LEAVE]? not yet", "ok")),
         # Prose with comparisons, hearts and markers survives.
         ("<state>s</state><thoughts>t</thoughts><reply>a < b ma 5 > 3</reply>", ("s", "t", "a < b ma 5 > 3")),
         (

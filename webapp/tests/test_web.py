@@ -3,10 +3,13 @@ settings panel configures it, then a chat runs against a fake model.
 Everything happens inside a temporary home folder."""
 
 import base64
+import json
 import shutil
+import threading
+import time
 
 import pytest
-from fastapi import WebSocketDisconnect
+from fastapi import WebSocket, WebSocketDisconnect
 
 
 def reply(text):
@@ -44,6 +47,35 @@ def test_an_access_code_guards_every_page_and_the_chat(web, monkeypatch):
     with client.websocket_connect("/ws", headers=basic("caffè")) as ws:
         ws.send_json({"type": "start", "persona": "nobody"})
         assert ws.receive_json() == {"type": "ended", "reason": "unknown persona"}
+
+
+@pytest.mark.parametrize(
+    "headers, refused",
+    [
+        ({"Origin": "https://evil.example"}, True),
+        ({"Origin": "null"}, True),  # a page that hides its site
+        ({"Origin": "http://testserver"}, False),  # the app's own page
+        # The app's own page, through a proxy that rewrites Host.
+        ({"Origin": "https://chat.example", "X-Forwarded-Host": "chat.example"}, False),
+    ],
+)
+def test_another_website_s_page_is_refused(web, monkeypatch, headers, refused):
+    monkeypatch.setattr(web.server, "is_configured", lambda: True)
+    monkeypatch.setattr(web.server, "_start_job", lambda kind, run: run() or "test-job")
+    imported = []
+    monkeypatch.setattr(
+        web.server, "build_persona_from_cv", lambda llm, pdf, **kwargs: imported.append(pdf)
+    )
+    # A form a browser sends to any site without asking it first.
+    r = web.client.post(
+        "/personas/import-cv", files={"pdf": ("cv.pdf", b"%PDF-1.4", "application/pdf")}, headers=headers
+    )
+    # Imported from memory: a CV is never left in a temporary file.
+    assert (r.status_code, imported) == ((403, []) if refused else (200, [b"%PDF-1.4"]))
+    with web.client.websocket_connect("/ws", headers=headers) as ws:
+        if not refused:
+            ws.send_json({"type": "start", "persona": "nobody"})
+        assert ws.receive_json()["reason"] == (web.server.OTHER_SITE if refused else "unknown persona")
 
 
 def test_unconfigured_state_is_reported(web):
@@ -255,13 +287,139 @@ def test_a_chat_runs_on_the_configured_llm_and_is_saved_in_home(web, monkeypatch
     assert (web.home / "chats" / "monica_20260907_060117" / f"{chat_id}.json").exists()
 
 
-def _persona(home, folder, name, **flags):
-    """A minimal enriched persona folder in the web app's home."""
+MONICA = "monica_20260907_060117"
+
+
+def _open_chat(web, monkeypatch, ws, *replies, persona=MONICA):
+    """Start a chat with ``replies`` coming after its entry story; returns
+    (the chat's file, the fake client)."""
+    fake = web.FakeClient("- an entry story", *replies)
+    monkeypatch.setattr(web.server, "is_configured", lambda: True)
+    monkeypatch.setattr(web.server.llm, "model", "test-model")
+    monkeypatch.setattr(web.server.llm, "client", fake)
+    ws.send_json({"type": "start", "persona": persona, "local_time": "2026-10-25T20:00"})
+    while (msg := ws.receive_json())["type"] != "chat":
+        assert msg["type"] != "ended", msg
+    return web.home / "chats" / persona / f"{msg['id']}.json", fake
+
+
+def _say(ws, text):
+    """Send a message; returns the server's last word on it."""
+    ws.send_json({"type": "message", "text": text})
+    while (msg := ws.receive_json())["type"] not in ("done", "reply_failed", "ended"):
+        pass
+    return msg
+
+
+def test_a_reply_is_kept_when_the_page_is_gone_before_it_arrives(web, monkeypatch):
+    send_json = WebSocket.send_json
+
+    async def tab_closed_while_typing(self, data, mode="text"):
+        if data["type"] == "inner":
+            raise WebSocketDisconnect(1006)
+        await send_json(self, data, mode)
+
+    monkeypatch.setattr(WebSocket, "send_json", tab_closed_while_typing)
+    with web.client.websocket_connect("/ws") as ws:
+        chat, _ = _open_chat(web, monkeypatch, ws, reply("eccomi"), '{"passed": true}')
+        with pytest.raises(WebSocketDisconnect):
+            _say(ws, "ciao")
+    messages = json.loads(chat.read_text(encoding="utf-8"))["messages"]
+    assert messages[0]["content"] == "ciao" and "eccomi" in messages[1]["content"]
+
+
+def test_a_failed_reply_can_be_asked_for_again(web, monkeypatch):
+    monkeypatch.setattr(web.server, "MAX_MESSAGES_PER_SESSION", 1)  # a failed one isn't counted
+    down = [RuntimeError("down")] * 3
+    with web.client.websocket_connect("/ws") as ws:
+        _, fake = _open_chat(web, monkeypatch, ws, *down, reply("eccomi"), '{"passed": true}')
+        assert _say(ws, "ciao")["type"] == "reply_failed"
+        assert _say(ws, "ciao")["type"] == "done"
+        assert [m["content"] for m in fake.requests[4]["messages"][1:]] == ["ciao"]
+        assert _say(ws, "ancora")["reason"] == "session limit reached"
+
+
+@pytest.mark.parametrize("deleted", ["chat", "persona"])
+def test_what_is_deleted_while_a_chat_is_open_stays_deleted(web, monkeypatch, deleted):
+    monkeypatch.setattr(web.server, "CANCELLATION_ALLOWED", True)
+    _persona(web.home, "lone_1", "Lone", chat_ready=True)
+    try:
+        with web.client.websocket_connect("/ws") as ws:
+            chat, _ = _open_chat(
+                web, monkeypatch, ws, reply("ciao"), '{"passed": true}', persona="lone_1"
+            )
+            assert _say(ws, "ciao")["type"] == "done" and chat.exists()
+            path = "/personas/lone_1" + (f"/chats/{chat.stem}" if deleted == "chat" else "")
+            assert web.client.delete(path).status_code == 200
+            assert _say(ws, "ci sei?") == {"type": "ended", "reason": "this chat was deleted"}
+        assert not chat.exists()
+    finally:
+        shutil.rmtree(web.home / "personas" / "lone_1", ignore_errors=True)
+
+
+def test_an_unfinished_persona_can_be_finished_or_deleted(web, monkeypatch):
+    monkeypatch.setattr(web.server, "is_configured", lambda: True)
+    monkeypatch.setattr(web.server, "CANCELLATION_ALLOWED", True)
+    done = []
+    monkeypatch.setattr(web.server, "_start_job", lambda kind, run, resuming: run() and "test-job")
+    monkeypatch.setattr(
+        web.server, "resume_development", lambda llm, cfg, **_: done.append(("resumed", cfg.parent.name)) or cfg
+    )
+    monkeypatch.setattr(
+        web.server, "calibrate_voice", lambda llm, cfg, **_: done.append(("calibrated", cfg.parent.name))
+    )
+    _persona(web.home, "nadia", "Nadia", parent="none")  # stopped in the interview, say
+    _persona(web.home, "wait_1", "Wait", chat_ready=False)  # stopped in voice calibration
+    try:
+        listed = {
+            p["id"]: (p["unfinished"], p["chat_ready"])
+            for p in web.client.get("/personas").json()["personas"]
+        }
+        assert (listed["nadia"], listed["wait_1"], listed[MONICA]) == ((True, False), (False, False), (False, True))
+        for persona_id, status in (("nadia", 200), ("wait_1", 200), (MONICA, 409), ("nobody", 404)):
+            assert web.client.post(f"/personas/{persona_id}/resume").status_code == status
+        assert done == [("resumed", "nadia"), ("calibrated", "wait_1")]
+        assert web.client.delete("/personas/nadia").status_code == 200
+        assert not (web.home / "personas" / "nadia").exists()
+    finally:
+        for folder in ("nadia", "wait_1"):
+            shutil.rmtree(web.home / "personas" / folder, ignore_errors=True)
+
+
+def test_the_persona_being_created_is_not_listed_as_unfinished(web):
+    started, stop = threading.Event(), threading.Event()
+
+    def create():
+        _persona(web.home, "olga", "Olga", parent="none")
+        started.set()
+        stop.wait(10)
+        raise RuntimeError("out of credits")
+
+    def unfinished():
+        return [p["id"] for p in web.client.get("/personas").json()["personas"] if p["unfinished"]]
+
+    _persona(web.home, "nadia", "Nadia", parent="none")  # an earlier one
+    try:
+        job = web.server._start_job("generate", create)
+        assert started.wait(10) and unfinished() == ["nadia"]
+        stop.set()
+        while web.client.get(f"/jobs/{job}").json()["status"] == "running":
+            time.sleep(0.01)
+        assert unfinished() == ["nadia", "olga"]
+    finally:
+        stop.set()
+        for folder in ("nadia", "olga"):
+            shutil.rmtree(web.home / "personas" / folder, ignore_errors=True)
+
+
+def _persona(home, folder, name, parent=None, **flags):
+    """A minimal enriched persona folder in the web app's home, or a v0.1
+    root with ``parent="none"``."""
     d = home / "personas" / folder
     d.mkdir(parents=True)
     (d / "p.md").write_text(f"=== WHO YOU ARE ===\n{name}, 30.", encoding="utf-8")
     (d / "p.yaml").write_text(
-        f"name: {name}\nfull_name: {name} Rossi\ncore: p.md\nparent: {name.lower()}\n"
+        f"name: {name}\nfull_name: {name} Rossi\ncore: p.md\nparent: {parent or name.lower()}\n"
         + "".join(f"{key}: {str(value).lower()}\n" for key, value in flags.items()),
         encoding="utf-8",
     )
@@ -278,9 +436,7 @@ def test_a_persona_with_no_one_to_calibrate_against_can_chat(web, monkeypatch):
         assert listed["wait_1"]["chat_ready"] is False
         with web.client.websocket_connect("/ws") as ws:
             ws.send_json({"type": "start", "persona": "wait_1"})
-            assert ws.receive_json() == {
-                "type": "ended", "reason": "persona is not ready yet (voice calibration pending)",
-            }
+            assert ws.receive_json() == {"type": "ended", "reason": web.server.NOT_READY}
         # Configured or not depends on the tests before; not the point here.
         monkeypatch.setattr(web.server, "is_configured", lambda: True)
         monkeypatch.setattr(web.server.llm, "model", "test-model")

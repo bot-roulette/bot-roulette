@@ -15,9 +15,10 @@
 # changed from the web app's ⚙ settings panel, which writes them there).
 
 web:
-  # Consistency judge on every reply in the web app (chats and spectator
-  # mode): it catches assistant-like answers, identity slips and
-  # contradictions, at the cost of one extra model call per reply.
+  # Consistency judge on every reply of a persona in the web app (chats,
+  # spectator mode, assistant mode): it catches assistant-like answers,
+  # identity slips and contradictions, at the cost of one extra model call
+  # per reply.
   judge: true
 
   # A chat ends — and stays read-only — after this many of your messages.
@@ -39,6 +40,10 @@ web:
   cv_max_mb: 10
 
 creation:
+  # Longest CV accepted, in pages. Each page is a model call of its own:
+  # a book picked by mistake would mean hundreds of them.
+  cv_max_pages: 20
+
   # Questions in the life interview of a new persona.
   # (`bot-roulette cv` and `bot-roulette random` also accept --max-turns.)
   interview_questions: 40
@@ -59,7 +64,7 @@ random_personas:
   # that dialog, or to `bot-roulette random`).
   # Keep the order of a list if you want `bot-roulette random --seed N`
   # to keep producing the same background.
-  age_bands:            # "from-to"
+  age_bands:            # "from-to", between 18 and 100
     - "18-24"
     - "25-34"
     - "35-44"

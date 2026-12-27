@@ -10,7 +10,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from ..llm.core import LLM, complete
+from ..llm.core import LLM, UnusableOutput, complete
 from ..persona.spec import load_persona
 from .framework import build_system_prompt, counterpart
 from .judge import Judge, Verdict
@@ -178,7 +178,7 @@ class Persona:
             state, thoughts, reply = parse_response(response)
             if _is_usable(reply):
                 break
-            last_error = RuntimeError("Model returned no usable reply")
+            last_error = UnusableOutput("Model returned no usable reply")
         else:
             raise last_error
 

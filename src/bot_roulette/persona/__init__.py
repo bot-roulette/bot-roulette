@@ -9,13 +9,20 @@ from .scenarios import (
     live_paired_scenario,
     paired_scenario,
 )
-from .spec import PersonaSpec, find_chat_ready_personas, find_enriched_personas, load_persona
+from .spec import (
+    PersonaSpec,
+    find_chat_ready_personas,
+    find_enriched_personas,
+    find_unfinished_personas,
+    load_persona,
+)
 
 __all__ = [
     "PersonaSpec",
     "assistant_scenario",
     "find_chat_ready_personas",
     "find_enriched_personas",
+    "find_unfinished_personas",
     "generate_entry_story",
     "generate_task_story",
     "live_assistant_scenario",

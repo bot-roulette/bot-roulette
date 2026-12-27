@@ -61,10 +61,12 @@ class Turn:
     # Whether the consistency judge actually ran on this turn. Without
     # this flag, `--no-judge` runs recorded judge_passed=True for every
     # turn and were indistinguishable from "the judge found nothing",
-    # so the report showed a perfect score that meant nothing.
+    # so the report showed a perfect score that meant nothing. The same
+    # goes for a turn whose judge failed: judge_error says why.
     judged: bool = True
     judge_passed: bool = True
     judge_violation: str = ""
+    judge_error: str = ""
     regenerations: int = 0
 
     @property
@@ -85,6 +87,7 @@ class Conversation:
     turns: list[Turn] = field(default_factory=list)
     ended: str = ""         # "left" | "turn_limit" | "error"
     ended_detail: str = ""
+    model: str = ""         # the model both ran on ("" in older files)
 
     def transcript(self) -> str:
         """Human-readable transcript: only what the two personas saw."""
@@ -137,6 +140,7 @@ def run_conversation(
         moment=when.isoformat(timespec="minutes"),
         scenario_a="",
         scenario_b="",
+        model=llm.resolve_model(),
     )
     try:
         conv.scenario_a = live_paired_scenario(llm, spec_a.core, when=when)
@@ -192,11 +196,12 @@ def run_conversation(
             thoughts=answer.thoughts,
             bubbles=[b for b in answer.reply.split("\n") if b.strip()],
             left=answer.left,
-            judged=answer.verdict is not None,
+            judged=answer.verdict is not None and not answer.verdict.error,
             judge_passed=answer.verdict.passed if answer.verdict else True,
             judge_violation=(
                 answer.verdict.violation if answer.verdict else ""
             ),
+            judge_error=answer.verdict.error if answer.verdict else "",
             regenerations=answer.regenerations,
         )
         conv.turns.append(turn)

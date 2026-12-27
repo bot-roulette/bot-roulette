@@ -28,10 +28,10 @@ import yaml
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator
 
-from ..config import CreationConfig, RandomPersonasConfig
-from ..llm.core import GENERATION_ATTEMPTS, LLM, complete
+from ..config import MAX_AGE, MIN_AGE, CreationConfig, RandomPersonasConfig
+from ..llm.core import LLM
 from ..llm.images import ImageModel
-from .cv_parser import parse_name_header, write_root_persona
+from .cv_parser import complete_sketch, write_root_persona
 from .pipeline import develop_persona
 
 
@@ -98,7 +98,6 @@ _TRAIT_OPTIONS = {
 _CUSTOM_TRAIT_MAX_CHARS = 150
 # An age in the caller's own words is still an adult's, exact or a range.
 _CUSTOM_AGE_RE = re.compile(r"(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?")
-_MIN_AGE, _MAX_AGE = 18, 100
 
 
 def _band_start(band: str) -> int:
@@ -122,10 +121,10 @@ def _tidy_fixed_trait(trait: str, value: object, options: list[str]) -> str:
     if trait == "age_band":
         m = _CUSTOM_AGE_RE.fullmatch(value)
         ages = [int(age) for age in m.groups() if age] if m else []
-        if not ages or not _MIN_AGE <= ages[0] <= ages[-1] <= _MAX_AGE:
+        if not ages or not MIN_AGE <= ages[0] <= ages[-1] <= MAX_AGE:
             raise ValueError(
                 f"invalid age_band: {value!r} (an age like 37 or a range like "
-                f"40-45, from {_MIN_AGE} to {_MAX_AGE})"
+                f"40-45, from {MIN_AGE} to {MAX_AGE})"
             )
         value = "-".join(map(str, ages))
     return value
@@ -321,16 +320,14 @@ def generate_random_persona(
     logger.info("--- Seed traits ---")
     logger.info(traits_text)
 
-    raw = complete(
+    result = complete_sketch(
         llm,
         [
             {"role": "system", "content": GENERATOR_SYSTEM_PROMPT},
             {"role": "user", "content": f"Seed traits:\n{traits_text}"},
         ],
         temperature=1.0,
-        attempts=GENERATION_ATTEMPTS,
     )
-    result = parse_name_header(raw)
     # The name is chosen, not the model's. The header is still parsed
     # (the sketch must start after it), but the identity comes from
     # Python, so a model that "corrects" an unusual name cannot leak its
@@ -338,29 +335,47 @@ def generate_random_persona(
     # household") either.
     chosen_name = identity.first_name
     chosen_full = f"{identity.first_name} {identity.surname}"
-    model_name, model_full = result["name"], result["full_name"]
-    model_surname = (
-        model_full[len(model_name):].strip()
-        if model_full.startswith(model_name + " ")
-        else ""
+    model_first, model_surname = _split_header(
+        result["name"], result["full_name"], identity.surname
     )
-    core = result["core"]
-    core = _swap_name(core, model_full, chosen_full)
-    core = _swap_name(core, model_surname, identity.surname)
-    core = _swap_name(core, model_name, chosen_name)
+    result["core"] = _swap_names(result["core"], {
+        result["full_name"]: chosen_full,
+        model_surname: identity.surname,
+        model_first: chosen_name,
+    })
     result["name"] = chosen_name
     result["full_name"] = chosen_full
-    result["core"] = core
     result["traits"] = traits
     return result
 
 
-def _swap_name(text: str, old: str, new: str) -> str:
-    """Replace ``old`` with ``new`` as a whole word only: a plain
-    str.replace also rewrites names inside longer words."""
-    if not old or old == new:
+def _split_header(name: str, full_name: str, surname: str) -> tuple[str, str]:
+    """The first name and the surname in the model's header: the surname
+    is what the full name adds to the name, after or before it. For
+    someone whose family name comes first ("Kim Minjun"), the model may
+    put that in NAME: ``surname``, the chosen one, gives it away."""
+    rest = " ".join(_whole_words([name]).sub(" ", full_name).split())
+    if rest and name.casefold() == surname.casefold():
+        return rest, name
+    return name, rest
+
+
+def _whole_words(names: list[str]) -> re.Pattern:
+    """Matches ``names`` as whole words only: a plain str.replace also
+    rewrites names inside longer words. The longest first, so that a full
+    name is never matched as a bare first name."""
+    longest_first = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(rf"(?<!\w)(?:{longest_first})(?!\w)")
+
+
+def _swap_names(text: str, names: dict[str, str]) -> str:
+    """Replace each name with its new one, in a single pass. One name
+    after the other, what had just been written was replaced again, and
+    "Kim Minjun" became "Minjun Minjun"."""
+    names = {old: new for old, new in names.items() if old and old != new}
+    if not names:
         return text
-    return re.sub(rf"(?<!\w){re.escape(old)}(?!\w)", lambda _: new, text)
+    return _whole_words(list(names)).sub(lambda match: names[match.group(0)], text)
 
 
 def build_random_persona(

@@ -50,9 +50,9 @@ chat model runs on your own server, unless it has a server of its own
 doesn't show it: set it in `.env`.
 
 Everything else that tunes the apps lives in `config.yaml`, with a
-comment on each setting. Its `web:` section (chat limits, the judge in
-web chats, CV upload size) is read by the web app only; `creation:`
-(interview length, voice calibration) and `random_personas:`
+comment on each setting. Its `web:` section (chat limits, the judge, CV
+upload size) is read by the web app only; `creation:`
+(CV pages, interview length, voice calibration) and `random_personas:`
 (the lists a random persona's background is drawn from: age bands,
 education, areas of work...) are the library's settings, used by both
 apps. The web app checks the file when it starts, the CLI before each
@@ -102,7 +102,9 @@ you switch back, is never sent anywhere else. Worth knowing:
   switch it off in the server's settings, or pick a model that doesn't
   think. A trace left in an answer (`<think>…</think>`) is dropped.
 - **JSON answers** (the judge's verdicts, the evaluation rubric) are
-  asked for with a JSON schema, which all four servers above accept.
+  asked for with a JSON schema, which all four servers above accept. A
+  server that refuses it, such as DeepSeek's own API, is asked in the
+  older JSON mode instead, or else by the prompt alone.
 - **Smaller models** break the reply format more often (each break
   costs a retry) and make a weaker judge, which lets a reply through
   when it can't decide.
@@ -152,6 +154,12 @@ bot-roulette random --first-name Kenji --surname Sato --sex male --country Japan
 bot-roulette random --first-name Anna --surname Rossi --sex female --country Italy --seed 42   # reproducible background
 ```
 
+A CV can have at most `cv_max_pages` pages (20, in `config.yaml`): each
+one is a model call, so a book picked by mistake would cost hundreds.
+No CV at hand? `python example.py`, from the repository root, writes a
+fictional one to try: `maya_chen_cv.pdf` (it needs `pip install
+reportlab`).
+
 New personas are written into the home folder's `personas/`: first the
 root v0.1 folder, then the enriched `<name>_<timestamp>/` folder you
 chat with. You never chat with the v0.1 root; it is kept only as the
@@ -179,9 +187,12 @@ bot-roulette enrich personas/giulia_<timestamp>/giulia.yaml --rebuild
 
 If a run dies or is stopped before the persona is enriched, finish it
 with `bot-roulette enrich personas/<root>/<name>.yaml` on the v0.1
-root (the log of the failed run prints the exact command). It reuses the
-saved interview transcript instead of paying for a new interview, and
-refuses a root that was already developed.
+root (the log of the failed run prints the exact command). It doesn't
+start over: the interview is saved after every answer, so one that was
+cut short goes on from the next question, up to `interview_questions` (a
+`--max-turns` given to the first run isn't remembered). It refuses a
+root that was already developed. In the web app, “finish creating them”
+goes on in the same way (see [Web app](#web-app)).
 
 ## Chatting
 
@@ -194,7 +205,9 @@ uvicorn bot_roulette_web.server:app --reload    # the same, with uvicorn directl
 
 Then open http://localhost:8000 (if `.env` sets an `ACCESS_CODE`, the
 browser asks for it first). The app opens on a **persona picker**:
-every enriched persona is listed with its name; selecting one shows its
+every enriched persona is listed with its name, and so is one whose
+creation stopped halfway, marked “unfinished” (if `.env` lets the web
+app create or delete personas); selecting one shows its
 portrait, if it has one, and the full core description as a preview. “chat with this person” is enabled
 once the persona is chat-ready (see [Creating a
 persona](#creating-a-persona)). From the picker you can also:
@@ -208,10 +221,14 @@ persona](#creating-a-persona)). From the picker you can also:
   development pipeline (looks → interview → enrichment → voice, and a
   portrait with `IMAGE_MODEL`) in the background.
   Takes several minutes; the status bar tracks it, and “✕ stop” aborts it
-  after the current step. Whatever it already saved stays on disk and can
-  be resumed (see above).
+  after the current step. Whatever it already saved stays in the list.
 - **Import from CV** — upload a PDF résumé, scanned or not (the model
-  must accept images); same pipeline, seeded from the CV instead.
+  must accept images); same pipeline, seeded from the CV instead. The
+  PDF itself isn't kept.
+- **Finish creating them** — for a persona that can't chat yet, because
+  its creation failed or was stopped: it goes on from where it got to,
+  in the middle of the interview or with the voice calibration alone.
+  “delete” removes what was saved instead.
 - **Watch two personas chat** — spectator mode: pick two personas and
   they text each other while you watch. By default the show pauses after
   each turn so you can edit it before it reaches the other one; switch
@@ -246,6 +263,12 @@ enables them, create and delete personas. The app listens on 127.0.0.1
 access code and serve the app over HTTPS, since the browser sends the
 code with every request. Restart the app after changing the code.
 
+With or without a code, the app refuses requests that other websites'
+pages make through your browser. It compares the address the page came
+from with the one the request was sent to, so a reverse proxy in front
+of the app must pass on the browser's `Host` header, as it is or as
+`X-Forwarded-Host` (in nginx, `proxy_set_header Host $http_host;`).
+
 During a chat, “who is this?” reveals the persona's portrait, core and
 scenario (the chat itself shows no photo: in the scenario, the app has
 none), and “change persona” returns to the picker.
@@ -255,15 +278,18 @@ bubbles, state and thoughts — and “↻ regenerate” replaces it with a
 fresh reply to the same message (as many times as you like; it doesn't
 count toward the message limit). Both work until you send your next
 message; from then on the persona remembers the reply you kept as what
-it said and felt.
+it said and felt. If the model fails to answer, the persona never got
+your message: it goes back into the box, to be sent again.
 
 **Saved chats.** One WebSocket connection is one session. With
-`CHAT_MEMORY_ALLOWED=true` each chat is saved after every turn (and
-after every edit or regeneration) to the home folder's
+`CHAT_MEMORY_ALLOWED=true` each chat is saved at every turn, before the
+reply is even shown (closing the page while the persona is typing loses
+nothing), and after every edit or regeneration, to the home folder's
 `chats/<persona>/<chat_id>.json` (together with its entry story, so a
 resumed chat continues the same scene) and can be resumed later from the
 picker; with the flag off, no chat file is ever written and state dies
-with the connection. Deleting a persona also deletes its saved chats.
+with the connection. Deleting a persona also deletes its saved chats; a
+chat deleted while it is open ends at your next message.
 
 ### CLI
 
@@ -277,7 +303,8 @@ bot-roulette assist personas/giulia_<timestamp>/giulia.yaml --task "write a cove
 bot-roulette assist personas/giulia_<timestamp>/giulia.yaml --task "..." --debug   # also show the task story, <state>/<thoughts>
 ```
 
-`bot-roulette --help` lists every command; `python -m
+If the model fails to answer in a chat, press Enter to send the same
+message again. `bot-roulette --help` lists every command; `python -m
 bot_roulette_cli` works too, when the `Scripts` folder of your Python
 isn't on the `PATH`.
 
@@ -298,6 +325,13 @@ bot-roulette evaluate datasets/20260726_120000 --no-rubric   # metrics only, no 
 
 `bot-roulette dataset` writes one JSON per conversation, plus a
 `manifest.json`, into the home folder's `datasets/<timestamp>/` (or
-`--out`). Files are flushed as they finish, so an interrupted run still
-leaves a usable dataset. `bot-roulette evaluate` writes `report.md`
-and `evaluation.json` into the same folder.
+`--out`, a folder that doesn't hold a dataset yet). Files are flushed as
+they finish, so an interrupted run still leaves a usable dataset. Two
+versions of the same person (a persona and its rebuild) are never paired.
+
+`bot-roulette evaluate` writes `report.md` and `evaluation.json` into the
+same folder; both say which model wrote the conversations and which one
+scored them. Each score is saved as it comes, in
+`unfinished_evaluation.json`: if you stop it, or some scores fail, run it
+again with the same model and it asks only for the missing ones (delete
+that file to start over). `--no-rubric` keeps the scores already there.
